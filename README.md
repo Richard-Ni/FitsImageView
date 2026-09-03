@@ -10,6 +10,7 @@
 - DNG 默认只显示 ActiveArea；勾选 `Full raw frame` 可查看含遮蔽边框的完整感光面数据，并用红框标出 ActiveArea
 - 直方图纵轴切换 Log / Linear，默认 Log
 - `Range` 量程档位：Auto / 8 / 10 / 12 / 14 / 16 位 / Float 0–1
+- `Auto enlarge`：默认把画面放大到填满窗口；取消勾选后小图按 1:1 原始像素显示，大图仍自动缩小适配
 - 鼠标滚轮缩放，按住鼠标左键拖动查看大图
 
 安装依赖：

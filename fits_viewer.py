@@ -95,7 +95,7 @@ class FitsImageViewer:
         self.root.rowconfigure(1, weight=1)
         toolbar = ttk.Frame(self.root, padding=(10, 8))
         toolbar.grid(row=0, column=0, sticky="ew")
-        toolbar.columnconfigure(8, weight=1)
+        toolbar.columnconfigure(9, weight=1)
         ttk.Button(toolbar, text="Open Image", command=self.open_file).grid(row=0, column=0, padx=(0, 8))
         self.debayer_button = ttk.Button(toolbar, text="Debayer", command=self.debayer, state="disabled")
         self.debayer_button.grid(row=0, column=1, padx=(0, 16))
@@ -113,8 +113,11 @@ class FitsImageViewer:
         self.full_frame_check = ttk.Checkbutton(toolbar, text="Full raw frame", variable=self.show_full,
                                                 command=self.toggle_full_frame, state="disabled")
         self.full_frame_check.grid(row=0, column=7, sticky="w", padx=(16, 0))
+        self.auto_enlarge = tk.BooleanVar(value=True)
+        ttk.Checkbutton(toolbar, text="Auto enlarge", variable=self.auto_enlarge,
+                        command=self.render).grid(row=0, column=8, sticky="w", padx=(12, 0))
         self.status = ttk.Label(toolbar, text="Open Image / drop a FITS or DNG file / paste a path with Ctrl+V")
-        self.status.grid(row=0, column=8, sticky="e", padx=(15, 0))
+        self.status.grid(row=0, column=9, sticky="e", padx=(15, 0))
 
         body = ttk.Panedwindow(self.root, orient="horizontal")
         body.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
@@ -313,9 +316,9 @@ class FitsImageViewer:
         max_w = max(100, self.canvas.winfo_width() - 4)
         max_h = max(100, self.canvas.winfo_height() - 4)
         h, w = data.shape[:2]
-        fit = min(max_w / w, max_h / h)
+        scale = display_scale(data.shape, (max_w, max_h), self.zoom, self.auto_enlarge.get())
         display = normalize_for_display(data, self.resolved_full_scale())
-        size = (max(1, int(w * fit * self.zoom)), max(1, int(h * fit * self.zoom)))
+        size = (max(1, int(w * scale)), max(1, int(h * scale)))
         image = Image.fromarray(display).resize(size, Image.Resampling.LANCZOS)
         from PIL import ImageTk
         self.tk_image = ImageTk.PhotoImage(image)
@@ -609,6 +612,16 @@ def detect_full_scale(data: np.ndarray) -> float:
 
 def format_level(value: float, full_scale: float) -> str:
     return f"{value:.4f}" if full_scale < 255 else f"{int(value)}"
+
+
+def display_scale(shape, canvas_size, zoom: float = 1.0, enlarge: bool = True) -> float:
+    """Scale that fits the frame in the canvas; without `enlarge` it only ever shrinks."""
+    height, width = int(shape[0]), int(shape[1])
+    max_w, max_h = canvas_size
+    fit = min(max_w / max(1, width), max_h / max(1, height))
+    if not enlarge:  # small frames stay at their native pixel size
+        fit = min(fit, 1.0)
+    return fit * zoom
 
 
 def normalize_for_display(data: np.ndarray, full_scale: float = DISPLAY_MAX) -> np.ndarray:

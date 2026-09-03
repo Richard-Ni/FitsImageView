@@ -5,6 +5,7 @@ from fits_viewer import (
     bayer_pattern_from_raw,
     compute_histogram_counts,
     decode_selection,
+    display_scale,
     detect_full_scale,
     extract_image_planes,
     fits_header_rows,
@@ -301,3 +302,15 @@ def test_resolve_active_area_falls_back_to_libraw_margins():
 
 def test_resolve_active_area_rejects_a_rectangle_outside_the_frame():
     assert resolve_active_area(None, (10, 10), FakeSizes(0, 0, 40, 40)) is None
+
+
+def test_display_scale_fits_the_canvas_in_both_directions():
+    assert display_scale((100, 200), (400, 400)) == 2.0  # width is the tighter fit
+    assert display_scale((100, 200), (400, 400), zoom=1.5) == 3.0
+    assert display_scale((4000, 2000), (400, 400)) == 0.1
+
+
+def test_display_scale_without_enlarge_only_shrinks():
+    assert display_scale((100, 200), (400, 400), enlarge=False) == 1.0
+    assert display_scale((100, 200), (400, 400), zoom=2.0, enlarge=False) == 2.0  # zoom still applies
+    assert display_scale((4000, 2000), (400, 400), enlarge=False) == 0.1
