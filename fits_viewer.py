@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""FITS image viewer with Bayer debayering and RGB histograms."""
+"""FITS/DNG image viewer with Bayer debayering and RGB histograms."""
 from __future__ import annotations
 
+import os
 import sys
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import NamedTuple
 from urllib.parse import unquote, urlparse
 
 import numpy as np
@@ -18,16 +20,52 @@ except ImportError:  # Drag and drop remains optional; the Open button always wo
     DND_FILES = None
     TkinterDnD = None
 
+try:
+    import rawpy
+except ImportError:  # DNG support remains optional; FITS files always work.
+    rawpy = None
+
+# Drag-and-drop tracing is on by default; set FITSVIEW_DEBUG_DND=0 to silence it.
+DND_DEBUG = os.environ.get("FITSVIEW_DEBUG_DND", "1").strip().lower() not in ("0", "false", "no", "off", "")
+DND_EVENTS = ("<<DropEnter>>", "<<DropPosition>>", "<<DropLeave>>", "<<Drop>>")
+DND_FIELDS = (
+    "action", "actions", "button", "code", "data", "name", "types", "modifiers",
+    "supportedsourcetypes", "sourcetypes", "supportedtargettypes", "commonsourcetypes",
+    "commontargettypes", "targettype", "x_root", "y_root",
+)
+
+FITS_EXTENSIONS = {".fits", ".fit", ".fts"}
+DNG_EXTENSIONS = {".dng"}
+DISPLAY_MAX = 16383
+# Label -> full-scale value; None means "infer from the data".
+SCALE_OPTIONS: tuple[tuple[str, float | None], ...] = (
+    ("Auto", None),
+    ("8-bit (255)", 255.0),
+    ("10-bit (1023)", 1023.0),
+    ("12-bit (4095)", 4095.0),
+    ("14-bit (16383)", 16383.0),
+    ("16-bit (65535)", 65535.0),
+    ("Float 0-1", 1.0),
+)
+AUTO_SCALES = (255.0, 1023.0, 4095.0, 16383.0, 65535.0)
+
+
+class LoadedImage(NamedTuple):
+    data: np.ndarray
+    pattern: str
+    is_rgb: bool
+
 
 class FitsImageViewer:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
-        self.root.title("FITS Image Viewer")
+        self.root.title("FITS / DNG Image Viewer")
         self.root.geometry("1280x820")
         self.root.minsize(900, 620)
         self.raw: np.ndarray | None = None
         self.rgb: np.ndarray | None = None
         self.path: Path | None = None
+        self.pattern = "RGGB"
         self.is_debayered = False
         self.zoom = 1.0
         self.tk_image: object | None = None
@@ -38,16 +76,22 @@ class FitsImageViewer:
         self.root.rowconfigure(1, weight=1)
         toolbar = ttk.Frame(self.root, padding=(10, 8))
         toolbar.grid(row=0, column=0, sticky="ew")
-        toolbar.columnconfigure(3, weight=1)
-        ttk.Button(toolbar, text="Open FITS", command=self.open_file).grid(row=0, column=0, padx=(0, 8))
+        toolbar.columnconfigure(7, weight=1)
+        ttk.Button(toolbar, text="Open Image", command=self.open_file).grid(row=0, column=0, padx=(0, 8))
         self.debayer_button = ttk.Button(toolbar, text="Debayer", command=self.debayer, state="disabled")
         self.debayer_button.grid(row=0, column=1, padx=(0, 16))
         ttk.Label(toolbar, text="Y scale:").grid(row=0, column=2, padx=(0, 5))
         self.scale = tk.StringVar(value="log")
         ttk.Radiobutton(toolbar, text="Log", variable=self.scale, value="log", command=self.draw_histogram).grid(row=0, column=3, sticky="w")
         ttk.Radiobutton(toolbar, text="Linear", variable=self.scale, value="linear", command=self.draw_histogram).grid(row=0, column=4, sticky="w")
-        self.status = ttk.Label(toolbar, text="Drop a FITS file here or click Open FITS")
-        self.status.grid(row=0, column=5, sticky="e", padx=(15, 0))
+        ttk.Label(toolbar, text="Range:").grid(row=0, column=5, padx=(16, 5))
+        self.range_choice = tk.StringVar(value=SCALE_OPTIONS[0][0])
+        range_box = ttk.Combobox(toolbar, textvariable=self.range_choice, state="readonly",
+                                 width=14, values=[label for label, _ in SCALE_OPTIONS])
+        range_box.grid(row=0, column=6, sticky="w")
+        range_box.bind("<<ComboboxSelected>>", lambda _event: self.render())
+        self.status = ttk.Label(toolbar, text="Open Image / drop a FITS or DNG file / paste a path with Ctrl+V")
+        self.status.grid(row=0, column=7, sticky="e", padx=(15, 0))
 
         body = ttk.Panedwindow(self.root, orient="horizontal")
         body.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
@@ -64,9 +108,16 @@ class FitsImageViewer:
         self.canvas.bind("<MouseWheel>", self.on_zoom)
         self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
         self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
-        if DND_FILES:
-            self.canvas.drop_target_register(DND_FILES)
-            self.canvas.dnd_bind("<<Drop>>", self.on_drop)
+        if DND_FILES:  # Whole window, so drops on the histogram pane land too.
+            self.root.drop_target_register(DND_FILES)
+            self.root.dnd_bind("<<Drop>>", self.on_drop)
+            if DND_DEBUG:
+                for name in DND_EVENTS[:-1]:
+                    self.root.dnd_bind(name, lambda e, n=name: log_dnd_event(n, e))
+        # Wayland->XWayland drops are known to be intermittent, so keep paste as
+        # a deterministic second way in.
+        self.root.bind_all("<Control-v>", self.paste_file)
+        self.root.bind_all("<Control-V>", self.paste_file)
         body.add(image_frame, weight=4)
 
         hist_frame = ttk.LabelFrame(body, text="RGB Histogram (256 bins)", padding=8)
@@ -95,44 +146,59 @@ class FitsImageViewer:
         body.add(hist_frame, weight=2)
 
     def open_file(self) -> None:
-        filename = filedialog.askopenfilename(filetypes=[("FITS files", "*.fits *.fit *.fts"), ("All files", "*.*")])
+        filetypes = [
+            ("FITS/DNG files", "*.fits *.fit *.fts *.dng"),
+            ("FITS files", "*.fits *.fit *.fts"),
+            ("DNG files", "*.dng"),
+            ("All files", "*.*"),
+        ]
+        filename = filedialog.askopenfilename(filetypes=filetypes)
         if filename:
             self.load_file(filename)
 
     def on_drop(self, event) -> None:
+        if DND_DEBUG:
+            log_dnd_event("<<Drop>>", event)
         filename = parse_drop_filename(event.data)
         if filename:
             self.load_file(filename)
 
+    def paste_file(self, event=None) -> None:
+        filename = clipboard_filename(self.root)
+        if filename:
+            self.load_file(filename)
+        else:
+            self.status.configure(text="剪贴板里没有可用的文件路径")
+
     def load_file(self, filename: str) -> None:
         try:
-            with fits.open(filename, memmap=False) as hdul:
-                hdu = next((h for h in hdul if h.data is not None), None)
-                if hdu is None or np.asarray(hdu.data).ndim != 2:
-                    raise ValueError("没有找到二维图像 HDU")
-                self.raw = np.asarray(hdu.data, dtype=np.float32)
-                self.rgb = None
-                self.path = Path(filename)
-                self.is_debayered = False
-                self.zoom = 1.0
-                self.debayer_button.configure(state="normal")
-                pattern = str(hdu.header.get("BAYERPAT", "RGGB"))
-                self.status.configure(text=f"{self.path.name}  |  {self.raw.shape[1]}×{self.raw.shape[0]}  |  Bayer {pattern}")
-                self.render()
+            loaded = load_image(filename)
         except Exception as exc:
-            messagebox.showerror("Cannot open FITS", str(exc))
+            messagebox.showerror("Cannot open image", str(exc))
+            return
+        self.path = Path(filename)
+        self.pattern = loaded.pattern
+        self.zoom = 1.0
+        if loaded.is_rgb:  # Already demosaiced by the decoder, nothing left to debayer.
+            self.raw = None
+            self.rgb = loaded.data
+            self.is_debayered = True
+            self.debayer_button.configure(state="disabled")
+            detail = "RGB"
+        else:
+            self.raw = loaded.data
+            self.rgb = None
+            self.is_debayered = False
+            self.debayer_button.configure(state="normal")
+            detail = f"Bayer {loaded.pattern}"
+        h, w = loaded.data.shape[:2]
+        self.status.configure(text=f"{self.path.name}  |  {w}×{h}  |  {detail}")
+        self.render()
 
     def debayer(self) -> None:
         if self.raw is None:
             return
-        pattern = "RGGB"
-        if self.path:
-            try:
-                with fits.open(self.path, memmap=False) as hdul:
-                    pattern = str(hdul[0].header.get("BAYERPAT", "RGGB")).upper()
-            except Exception:
-                pass
-        self.rgb = debayer_bayer(self.raw, pattern)
+        self.rgb = debayer_bayer(self.raw, self.pattern)
         self.is_debayered = True
         self.status.configure(text=f"{self.path.name if self.path else ''}  |  Debayered RGB  |  {self.rgb.shape[1]}×{self.rgb.shape[0]}")
         self.render()
@@ -141,6 +207,17 @@ class FitsImageViewer:
         if self.is_debayered and self.rgb is not None:
             return self.rgb
         return self.raw
+
+    def resolved_full_scale(self) -> float:
+        """The selected full-scale value, or one inferred from the current image."""
+        choice = self.range_choice.get()
+        for label, value in SCALE_OPTIONS:
+            if label == choice:
+                if value is not None:
+                    return value
+                break
+        data = self.image_data()
+        return detect_full_scale(data) if data is not None else float(DISPLAY_MAX)
 
     def render(self) -> None:
         data = self.image_data()
@@ -151,7 +228,7 @@ class FitsImageViewer:
         max_h = max(100, self.canvas.winfo_height() - 4)
         h, w = data.shape[:2]
         fit = min(max_w / w, max_h / h)
-        display = normalize_for_display(data)
+        display = normalize_for_display(data, self.resolved_full_scale())
         size = (max(1, int(w * fit * self.zoom)), max(1, int(h * fit * self.zoom)))
         image = Image.fromarray(display).resize(size, Image.Resampling.LANCZOS)
         from PIL import ImageTk
@@ -178,7 +255,8 @@ class FitsImageViewer:
         width, height = max(240, self.hist.winfo_width()), max(180, self.hist.winfo_height())
         left, top, right, bottom = 42, 18, width - 12, height - 30
         self.hist.create_rectangle(left, top, right, bottom, outline="#59616d")
-        histogram_map = compute_histogram_map(data)
+        full_scale = self.resolved_full_scale()
+        histogram_map = compute_histogram_map(data, full_scale)
         colors = [("r", "#ef6262"), ("g", "#65c466"), ("b", "#5e9bea")]
         max_count = max(1.0, max(float(counts.max()) for counts in histogram_map.values()))
         for channel_name, color in colors:
@@ -192,21 +270,106 @@ class FitsImageViewer:
                 points.extend((x, y))
             self.hist.create_line(*points, fill=color, width=1)
         self.hist.create_text(left, height - 12, text="0", fill="#9aa4b2", anchor="w")
-        self.hist.create_text(right, height - 12, text="16383", fill="#9aa4b2", anchor="e")
+        self.hist.create_text(right, height - 12, text=format_level(full_scale, full_scale), fill="#9aa4b2", anchor="e")
         self.hist.create_text(8, top, text="count", fill="#9aa4b2", anchor="w", angle=90)
-        ranges = histogram_bin_ranges()
+        ranges = histogram_bin_ranges(full_scale)
         for bin_index in range(256):
+            low, high = ranges[bin_index]
             self.hist_table.insert(
                 "",
                 "end",
                 values=(
                     bin_index,
-                    f"{ranges[bin_index][0]}-{ranges[bin_index][1]}",
+                    f"{format_level(low, full_scale)}-{format_level(high, full_scale)}",
                     int(histogram_map["r"][bin_index]),
                     int(histogram_map["g"][bin_index]),
                     int(histogram_map["b"][bin_index]),
                 ),
             )
+
+
+def load_image(filename: str) -> LoadedImage:
+    """Load a FITS or DNG file into the viewer's 14-bit sample space."""
+    suffix = Path(filename).suffix.lower()
+    if suffix in DNG_EXTENSIONS:
+        return load_dng(filename)
+    return load_fits(filename)
+
+
+def load_fits(filename: str) -> LoadedImage:
+    with fits.open(filename, memmap=False) as hdul:
+        for hdu in hdul:
+            if hdu.data is None:
+                continue
+            planes = extract_image_planes(hdu.data)
+            if planes is None:  # Tables and odd-shaped HDUs: keep looking.
+                continue
+            data, is_rgb = planes
+            pattern = normalize_bayer_pattern(str(hdu.header.get("BAYERPAT", "RGGB")))
+            return LoadedImage(data=np.asarray(data, dtype=np.float32), pattern=pattern, is_rgb=is_rgb)
+    raise ValueError("没有找到二维图像或 RGB 三通道 HDU")
+
+
+def extract_image_planes(data) -> tuple[np.ndarray, bool] | None:
+    """Reduce a FITS array to a 2D Bayer frame or an (H, W, 3) RGB image."""
+    array = np.asarray(data)
+    if array.dtype.fields is not None or array.ndim == 0:  # table HDU
+        return None
+    array = array.squeeze()  # (1, H, W) and (H, W, 1) are really 2D frames
+    if array.ndim == 2:
+        return array, False
+    if array.ndim == 3:
+        if array.shape[0] == 3:  # FITS stores colour plane-major: (3, H, W)
+            return np.moveaxis(array, 0, -1), True
+        if array.shape[-1] == 3:
+            return array, True
+    return None
+
+
+def load_dng(filename: str) -> LoadedImage:
+    if rawpy is None:
+        raise ValueError("读取 DNG 需要 rawpy，请先执行 python -m pip install rawpy")
+    with rawpy.imread(filename) as raw:
+        pattern = bayer_pattern_from_raw(getattr(raw, "raw_pattern", None), raw.color_desc)
+        if pattern is None:  # Linear/non-Bayer DNG: let LibRaw produce the RGB image.
+            rgb = raw.postprocess(output_bps=16, no_auto_bright=True, use_camera_wb=True)
+            data = np.asarray(rgb, dtype=np.float32) * (DISPLAY_MAX / 65535.0)
+            return LoadedImage(data=data, pattern="RGGB", is_rgb=True)
+        black = np.asarray(raw.black_level_per_channel, dtype=np.float32)[raw.raw_colors_visible]
+        data = scale_to_display_range(raw.raw_image_visible, black, raw.white_level)
+    return LoadedImage(data=data, pattern=pattern, is_rgb=False)
+
+
+def bayer_pattern_from_raw(raw_pattern, color_desc) -> str | None:
+    """Translate LibRaw's 2x2 colour-index grid into an RGGB-style pattern string."""
+    if raw_pattern is None:
+        return None
+    grid = np.asarray(raw_pattern)
+    if grid.shape != (2, 2):
+        return None
+    desc = color_desc.decode() if isinstance(color_desc, bytes) else str(color_desc)
+    try:
+        letters = "".join(desc[int(index)] for index in grid.ravel())
+    except IndexError:
+        return None
+    if set(letters) != {"R", "G", "B"} or letters.count("G") != 2:
+        return None
+    return letters
+
+
+def scale_to_display_range(raw: np.ndarray, black_level, white_level) -> np.ndarray:
+    """Map sensor counts onto 0-16383 so 12/16-bit sensors share the 14-bit histogram."""
+    black = np.asarray(black_level, dtype=np.float32)
+    span = float(white_level) - float(np.max(black))
+    if not np.isfinite(span) or span <= 0:
+        span = float(DISPLAY_MAX)
+    data = np.asarray(raw, dtype=np.float32) - black
+    return np.clip(data, 0.0, None) * (DISPLAY_MAX / span)
+
+
+def normalize_bayer_pattern(pattern: str) -> str:
+    cleaned = (pattern or "").upper().replace(" ", "")
+    return cleaned if cleaned in {"RGGB", "BGGR", "GRBG", "GBRG"} else "RGGB"
 
 
 def robust_range(values: np.ndarray) -> tuple[float, float]:
@@ -218,33 +381,60 @@ def robust_range(values: np.ndarray) -> tuple[float, float]:
     return (lo, hi if hi > lo else lo + 1.0)
 
 
-def normalize_for_display(data: np.ndarray) -> np.ndarray:
+def scale_span(full_scale: float) -> float:
+    """Width of the value space: integer scales cover full_scale + 1 discrete levels."""
+    return float(full_scale) + 1.0 if full_scale >= 255 else float(full_scale)
+
+
+def detect_full_scale(data: np.ndarray) -> float:
+    """Guess the full-scale value from the data when the user picked Auto."""
+    array = np.asarray(data)
+    finite = array[np.isfinite(array)]
+    if finite.size == 0:
+        return float(DISPLAY_MAX)
+    peak = float(finite.max())
+    if peak <= 1.0:  # normalised float data
+        return 1.0
+    return next((scale for scale in AUTO_SCALES if peak <= scale), peak)
+
+
+def format_level(value: float, full_scale: float) -> str:
+    return f"{value:.4f}" if full_scale < 255 else f"{int(value)}"
+
+
+def normalize_for_display(data: np.ndarray, full_scale: float = DISPLAY_MAX) -> np.ndarray:
     finite = np.where(np.isfinite(data), data, 0)
-    clipped = np.clip(finite, 0, 16383)
-    return np.floor_divide(clipped.astype(np.uint16), 64).astype(np.uint8)
+    clipped = np.clip(finite, 0, full_scale)  # overflow saturates at the top level
+    levels = np.floor(clipped / scale_span(full_scale) * 256.0)
+    return np.clip(levels, 0, 255).astype(np.uint8)
 
 
-def compute_histogram_map(data: np.ndarray) -> dict[str, np.ndarray]:
+def compute_histogram_map(data: np.ndarray, full_scale: float = DISPLAY_MAX) -> dict[str, np.ndarray]:
     if data.ndim == 2:
-        counts = compute_histogram_counts(data)
+        counts = compute_histogram_counts(data, full_scale)
         return {"r": counts.copy(), "g": counts.copy(), "b": counts.copy()}
     return {
-        "r": compute_histogram_counts(data[:, :, 0]),
-        "g": compute_histogram_counts(data[:, :, 1]),
-        "b": compute_histogram_counts(data[:, :, 2]),
+        "r": compute_histogram_counts(data[:, :, 0], full_scale),
+        "g": compute_histogram_counts(data[:, :, 1], full_scale),
+        "b": compute_histogram_counts(data[:, :, 2], full_scale),
     }
 
 
-def compute_histogram_counts(channel: np.ndarray) -> np.ndarray:
+def compute_histogram_counts(channel: np.ndarray, full_scale: float = DISPLAY_MAX) -> np.ndarray:
     finite = channel[np.isfinite(channel)]
     if finite.size == 0:
         return np.zeros(256, dtype=np.int64)
-    counts, _ = np.histogram(np.clip(finite, 0, 16383), bins=256, range=(0, 16384))
+    # Clipping first is what folds everything above full scale into the last bin.
+    clipped = np.clip(finite, 0, full_scale)
+    counts, _ = np.histogram(clipped, bins=256, range=(0, scale_span(full_scale)))
     return counts.astype(np.int64)
 
 
-def histogram_bin_ranges() -> list[tuple[int, int]]:
-    return [(index * 64, index * 64 + 63) for index in range(256)]
+def histogram_bin_ranges(full_scale: float = DISPLAY_MAX) -> list[tuple[float, float]]:
+    width = scale_span(full_scale) / 256.0
+    if full_scale >= 255:
+        return [(int(index * width), int((index + 1) * width) - 1) for index in range(256)]
+    return [(index * width, (index + 1) * width) for index in range(256)]
 
 
 def debayer_bayer(raw: np.ndarray, pattern: str = "RGGB") -> np.ndarray:
@@ -254,9 +444,7 @@ def debayer_bayer(raw: np.ndarray, pattern: str = "RGGB") -> np.ndarray:
     h -= h % 2
     w -= w % 2
     raw = raw[:h, :w]
-    pattern = pattern.upper().replace(" ", "")
-    if pattern not in {"RGGB", "BGGR", "GRBG", "GBRG"}:
-        pattern = "RGGB"
+    pattern = normalize_bayer_pattern(pattern)
     positions = [(0, 0), (0, 1), (1, 0), (1, 1)]
     by_color = {color: [positions[i] for i, value in enumerate(pattern) if value == color] for color in "RGB"}
     rgb = np.empty((h // 2, w // 2, 3), dtype=np.float32)
@@ -281,6 +469,56 @@ def parse_drop_filename(data: str) -> str | None:
         items = [text]
     for item in items:
         candidate = _normalize_drop_item(item)
+        if candidate:
+            return candidate
+    return None
+
+
+def log_dnd_event(name: str, event) -> str:
+    """Dump everything tkdnd hands us, and echo back the action so the drag proceeds."""
+    print(f"[dnd] {name}", file=sys.stderr)
+    for field in DND_FIELDS:
+        value = getattr(event, field, "<missing>")
+        if value not in ("", "<missing>"):
+            print(f"[dnd]     {field} = {value!r}", file=sys.stderr)
+    widget = getattr(event, "widget", None)
+    print(f"[dnd]     widget = {widget!r}", file=sys.stderr)
+    sys.stderr.flush()
+    return getattr(event, "action", "copy") or "copy"
+
+
+def clipboard_filename(widget) -> str | None:
+    """Read a file path off the clipboard, the way a file manager copy leaves it."""
+    for target in ("text/uri-list", "UTF8_STRING", "STRING"):
+        try:
+            value = widget.tk.call("selection", "get", "-selection", "CLIPBOARD", "-type", target)
+        except tk.TclError:
+            continue
+        candidate = parse_uri_list(decode_selection(value))
+        if candidate and Path(candidate).exists():
+            return candidate
+    return None
+
+
+def decode_selection(value) -> str:
+    """Tk hands back non-string selection types as a list of 0xNN byte tokens."""
+    text = value if isinstance(value, str) else str(value)
+    tokens = text.split()
+    if tokens and all(token.startswith("0x") for token in tokens):
+        try:
+            return bytes(int(token, 16) for token in tokens).decode("utf-8", "replace")
+        except ValueError:
+            return text
+    return text
+
+
+def parse_uri_list(text: str) -> str | None:
+    """Pick the first usable path out of a text/uri-list payload."""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        candidate = _normalize_drop_item(line)
         if candidate:
             return candidate
     return None
