@@ -14,6 +14,8 @@ from fits_viewer import (
     histogram_bin_ranges,
     normalize_bayer_pattern,
     normalize_for_display,
+    resolve_active_area,
+    shift_bayer_pattern,
     parse_drop_filename,
     parse_uri_list,
     scale_span,
@@ -270,3 +272,32 @@ def test_fits_header_rows_keeps_keyword_value_and_comment():
     rows = fits_header_rows(header, "HDU 0")
     assert rows[0] == ("HDU 0", "EXPTIME", "120.0", "Exposure time in seconds")
     assert rows[1] == ("HDU 0", "COMMENT", "written by a test", "")
+
+
+def test_shift_bayer_pattern_follows_the_crop_origin():
+    assert shift_bayer_pattern("RGGB", 0, 0) == "RGGB"
+    assert shift_bayer_pattern("RGGB", 0, 1) == "GRBG"
+    assert shift_bayer_pattern("RGGB", 1, 0) == "GBRG"
+    assert shift_bayer_pattern("RGGB", 3, 5) == "BGGR"  # only the parity matters
+
+
+class FakeSizes:
+    def __init__(self, top_margin, left_margin, height, width):
+        self.top_margin, self.left_margin = top_margin, left_margin
+        self.height, self.width = height, width
+
+
+def test_resolve_active_area_prefers_a_tag_that_matches_the_decoded_frame():
+    sizes = FakeSizes(0, 52, 5528, 8296)
+    assert resolve_active_area((0, 52, 5528, 8348), (5528, 8352), sizes) == (0, 52, 5528, 8348)
+
+
+def test_resolve_active_area_falls_back_to_libraw_margins():
+    sizes = FakeSizes(4, 8, 100, 200)
+    assert resolve_active_area(None, (108, 216), sizes) == (4, 8, 104, 208)
+    # A tag sized differently from the decoded frame cannot be trusted.
+    assert resolve_active_area((0, 0, 50, 50), (108, 216), sizes) == (4, 8, 104, 208)
+
+
+def test_resolve_active_area_rejects_a_rectangle_outside_the_frame():
+    assert resolve_active_area(None, (10, 10), FakeSizes(0, 0, 40, 40)) is None

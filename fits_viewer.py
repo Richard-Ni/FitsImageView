@@ -49,6 +49,8 @@ SCALE_OPTIONS: tuple[tuple[str, float | None], ...] = (
 )
 AUTO_SCALES = (255.0, 1023.0, 4095.0, 16383.0, 65535.0)
 METADATA_VALUE_LIMIT = 160
+ACTIVE_AREA_TAG = 50829
+ACTIVE_AREA_COLOR = "#ff3b30"
 # DNG/TIFF-EP tags Pillow's own table does not name.
 DNG_TAG_NAMES = {
     33421: "CFARepeatPatternDim",
@@ -68,6 +70,8 @@ class LoadedImage(NamedTuple):
     pattern: str
     is_rgb: bool
     metadata: tuple[tuple[str, str, str, str], ...] = ()
+    # (top, left, bottom, right) of the active area inside `data`, DNG only.
+    active_area: tuple[int, int, int, int] | None = None
 
 
 class FitsImageViewer:
@@ -80,6 +84,7 @@ class FitsImageViewer:
         self.rgb: np.ndarray | None = None
         self.path: Path | None = None
         self.pattern = "RGGB"
+        self.active_area: tuple[int, int, int, int] | None = None
         self.is_debayered = False
         self.zoom = 1.0
         self.tk_image: object | None = None
@@ -90,7 +95,7 @@ class FitsImageViewer:
         self.root.rowconfigure(1, weight=1)
         toolbar = ttk.Frame(self.root, padding=(10, 8))
         toolbar.grid(row=0, column=0, sticky="ew")
-        toolbar.columnconfigure(7, weight=1)
+        toolbar.columnconfigure(8, weight=1)
         ttk.Button(toolbar, text="Open Image", command=self.open_file).grid(row=0, column=0, padx=(0, 8))
         self.debayer_button = ttk.Button(toolbar, text="Debayer", command=self.debayer, state="disabled")
         self.debayer_button.grid(row=0, column=1, padx=(0, 16))
@@ -104,8 +109,12 @@ class FitsImageViewer:
                                  width=14, values=[label for label, _ in SCALE_OPTIONS])
         range_box.grid(row=0, column=6, sticky="w")
         range_box.bind("<<ComboboxSelected>>", lambda _event: self.render())
+        self.show_full = tk.BooleanVar(value=False)
+        self.full_frame_check = ttk.Checkbutton(toolbar, text="Full raw frame", variable=self.show_full,
+                                                command=self.toggle_full_frame, state="disabled")
+        self.full_frame_check.grid(row=0, column=7, sticky="w", padx=(16, 0))
         self.status = ttk.Label(toolbar, text="Open Image / drop a FITS or DNG file / paste a path with Ctrl+V")
-        self.status.grid(row=0, column=7, sticky="e", padx=(15, 0))
+        self.status.grid(row=0, column=8, sticky="e", padx=(15, 0))
 
         body = ttk.Panedwindow(self.root, orient="horizontal")
         body.grid(row=1, column=0, sticky="nsew", padx=10, pady=(0, 10))
@@ -212,22 +221,22 @@ class FitsImageViewer:
             return
         self.path = Path(filename)
         self.pattern = loaded.pattern
+        self.active_area = None if loaded.is_rgb else loaded.active_area
+        self.show_full.set(False)
         self.zoom = 1.0
         if loaded.is_rgb:  # Already demosaiced by the decoder, nothing left to debayer.
             self.raw = None
             self.rgb = loaded.data
             self.is_debayered = True
             self.debayer_button.configure(state="disabled")
-            detail = "RGB"
         else:
             self.raw = loaded.data
             self.rgb = None
             self.is_debayered = False
             self.debayer_button.configure(state="normal")
-            detail = f"Bayer {loaded.pattern}"
+        self.full_frame_check.configure(state="normal" if self.has_masked_border() else "disabled")
         self.show_metadata(loaded.metadata)
-        h, w = loaded.data.shape[:2]
-        self.status.configure(text=f"{self.path.name}  |  {w}×{h}  |  {detail}")
+        self.update_status()
         self.render()
 
     def show_metadata(self, rows: tuple[tuple[str, str, str, str], ...]) -> None:
@@ -236,18 +245,54 @@ class FitsImageViewer:
         for row in rows:
             self.meta_table.insert("", "end", values=row)
 
-    def debayer(self) -> None:
-        if self.raw is None:
+    def has_masked_border(self) -> bool:
+        """True when the sensor frame carries pixels outside the active area."""
+        if self.raw is None or self.active_area is None:
+            return False
+        h, w = self.raw.shape[:2]
+        return self.active_area != (0, 0, h, w)
+
+    def bayer_frame(self) -> tuple[np.ndarray | None, str]:
+        """The Bayer frame to show, plus the CFA pattern at its top-left pixel."""
+        if self.raw is None or self.active_area is None or self.show_full.get():
+            return self.raw, self.pattern
+        top, left, bottom, right = self.active_area
+        return self.raw[top:bottom, left:right], shift_bayer_pattern(self.pattern, top, left)
+
+    def toggle_full_frame(self) -> None:
+        if self.is_debayered and self.raw is not None:  # re-decode from the newly chosen frame
+            self.debayer()
             return
-        self.rgb = debayer_bayer(self.raw, self.pattern)
-        self.is_debayered = True
-        self.status.configure(text=f"{self.path.name if self.path else ''}  |  Debayered RGB  |  {self.rgb.shape[1]}×{self.rgb.shape[0]}")
+        self.update_status()
         self.render()
+
+    def debayer(self) -> None:
+        frame, pattern = self.bayer_frame()
+        if frame is None:
+            return
+        self.rgb = debayer_bayer(frame, pattern)
+        self.is_debayered = True
+        self.update_status()
+        self.render()
+
+    def update_status(self) -> None:
+        data = self.image_data()
+        if data is None or self.path is None:
+            return
+        h, w = data.shape[:2]
+        if self.is_debayered:
+            detail = "Debayered RGB" if self.raw is not None else "RGB"
+        else:
+            detail = f"Bayer {self.bayer_frame()[1]}"
+        scope = ""
+        if self.has_masked_border():
+            scope = "  |  Full raw frame" if self.show_full.get() else "  |  Active area"
+        self.status.configure(text=f"{self.path.name}  |  {w}×{h}  |  {detail}{scope}")
 
     def image_data(self) -> np.ndarray | None:
         if self.is_debayered and self.rgb is not None:
             return self.rgb
-        return self.raw
+        return self.bayer_frame()[0]
 
     def resolved_full_scale(self) -> float:
         """The selected full-scale value, or one inferred from the current image."""
@@ -276,8 +321,20 @@ class FitsImageViewer:
         self.tk_image = ImageTk.PhotoImage(image)
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, image=self.tk_image, anchor="nw")
+        self.draw_active_area(size)
         self.canvas.configure(scrollregion=(0, 0, size[0], size[1]))
         self.draw_histogram()
+
+    def draw_active_area(self, size: tuple[int, int]) -> None:
+        """Outline the active area while the masked border is on screen."""
+        if not (self.show_full.get() and self.has_masked_border()) or self.raw is None:
+            return
+        top, left, bottom, right = self.active_area
+        # Debayering halves the frame, so scale from the raw frame the rectangle is measured in.
+        frame_h, frame_w = self.raw.shape[:2]
+        sx, sy = size[0] / frame_w, size[1] / frame_h
+        self.canvas.create_rectangle(left * sx, top * sy, right * sx, bottom * sy,
+                                     outline=ACTIVE_AREA_COLOR, width=2)
 
     def on_zoom(self, event) -> None:
         if self.image_data() is None:
@@ -375,15 +432,20 @@ def load_dng(filename: str) -> LoadedImage:
     if rawpy is None:
         raise ValueError("读取 DNG 需要 rawpy，请先执行 python -m pip install rawpy")
     metadata = dng_metadata_rows(filename)
+    tagged_area = dng_active_area(filename)
     with rawpy.imread(filename) as raw:
         pattern = bayer_pattern_from_raw(getattr(raw, "raw_pattern", None), raw.color_desc)
         if pattern is None:  # Linear/non-Bayer DNG: let LibRaw produce the RGB image.
             rgb = raw.postprocess(output_bps=16, no_auto_bright=True, use_camera_wb=True)
             data = np.asarray(rgb, dtype=np.float32) * (DISPLAY_MAX / 65535.0)
             return LoadedImage(data=data, pattern="RGGB", is_rgb=True, metadata=metadata)
-        black = np.asarray(raw.black_level_per_channel, dtype=np.float32)[raw.raw_colors_visible]
-        data = scale_to_display_range(raw.raw_image_visible, black, raw.white_level)
-    return LoadedImage(data=data, pattern=pattern, is_rgb=False, metadata=metadata)
+        # Keep the whole sensor frame; the viewer crops to the active area on demand.
+        colors = np.asarray(raw.raw_colors)
+        pattern = bayer_pattern_from_raw(colors[:2, :2], raw.color_desc) or pattern
+        active = resolve_active_area(tagged_area, raw.raw_image.shape, raw.sizes)
+        black = np.asarray(raw.black_level_per_channel, dtype=np.float32)[colors]
+        data = scale_to_display_range(raw.raw_image, black, raw.white_level)
+    return LoadedImage(data=data, pattern=pattern, is_rgb=False, metadata=metadata, active_area=active)
 
 
 def bayer_pattern_from_raw(raw_pattern, color_desc) -> str | None:
@@ -401,6 +463,44 @@ def bayer_pattern_from_raw(raw_pattern, color_desc) -> str | None:
     if set(letters) != {"R", "G", "B"} or letters.count("G") != 2:
         return None
     return letters
+
+
+def shift_bayer_pattern(pattern: str, top: int, left: int) -> str:
+    """The 2x2 pattern seen from an origin moved by (top, left) pixels."""
+    grid = normalize_bayer_pattern(pattern)
+    return "".join(grid[((row + top) % 2) * 2 + (col + left) % 2] for row in range(2) for col in range(2))
+
+
+def dng_active_area(filename: str) -> tuple[int, int, int, int] | None:
+    """Read the DNG ActiveArea tag (top, left, bottom, right) from the raw SubIFD."""
+    try:
+        with Image.open(filename) as image:
+            main = image.tag_v2
+            candidates = [read_tiff_ifd(image.fp, main, offset).get(ACTIVE_AREA_TAG)
+                          for offset in main.get(330, ())]
+            candidates.append(main.get(ACTIVE_AREA_TAG))
+    except Exception:  # A missing or unreadable tag just means "no active area".
+        return None
+    for rect in candidates:
+        if rect is not None and len(tuple(rect)) == 4:
+            return tuple(int(value) for value in rect)
+    return None
+
+
+def resolve_active_area(rect, shape, sizes) -> tuple[int, int, int, int] | None:
+    """Pick the active-area rectangle in full-frame coordinates, tag first, margins second."""
+    height, width = int(shape[0]), int(shape[1])
+    top, left = int(sizes.top_margin), int(sizes.left_margin)
+    margins = (top, left, top + int(sizes.height), left + int(sizes.width))
+    candidate = margins
+    if rect is not None:  # Trust the tag only if it sizes the frame LibRaw decoded.
+        tagged = tuple(int(value) for value in rect)
+        if (tagged[2] - tagged[0], tagged[3] - tagged[1]) == (int(sizes.height), int(sizes.width)):
+            candidate = tagged
+    top, left, bottom, right = candidate
+    if 0 <= top < bottom <= height and 0 <= left < right <= width:
+        return candidate
+    return None
 
 
 def fits_header_rows(header, group: str) -> list[tuple[str, str, str, str]]:
