@@ -51,6 +51,8 @@ AUTO_SCALES = (255.0, 1023.0, 4095.0, 16383.0, 65535.0)
 METADATA_VALUE_LIMIT = 160
 ACTIVE_AREA_TAG = 50829
 ACTIVE_AREA_COLOR = "#ff3b30"
+ZOOM_STEP = 1.2
+ZOOM_LIMITS = (0.05, 32.0)
 # DNG/TIFF-EP tags Pillow's own table does not name.
 DNG_TAG_NAMES = {
     33421: "CFARepeatPatternDim",
@@ -87,6 +89,7 @@ class FitsImageViewer:
         self.active_area: tuple[int, int, int, int] | None = None
         self.is_debayered = False
         self.zoom = 1.0
+        self.display_size = (0, 0)
         self.tk_image: object | None = None
         self._build_ui()
 
@@ -131,7 +134,11 @@ class FitsImageViewer:
         xbar.grid(row=1, column=0, sticky="ew")
         ybar.grid(row=0, column=1, sticky="ns")
         self.canvas.configure(xscrollcommand=xbar.set, yscrollcommand=ybar.set)
+        # Windows/macOS report wheel ticks as <MouseWheel>; X11 sends button 4/5.
         self.canvas.bind("<MouseWheel>", self.on_zoom)
+        self.canvas.bind("<Button-4>", self.on_zoom)
+        self.canvas.bind("<Button-5>", self.on_zoom)
+        self.canvas.bind("<Double-Button-1>", self.reset_zoom)
         self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
         self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
         if DND_FILES:  # Whole window, so drops on the histogram pane land too.
@@ -290,7 +297,10 @@ class FitsImageViewer:
         scope = ""
         if self.has_masked_border():
             scope = "  |  Full raw frame" if self.show_full.get() else "  |  Active area"
-        self.status.configure(text=f"{self.path.name}  |  {w}×{h}  |  {detail}{scope}")
+        shown = self.display_size[0]
+        # The on-screen scale, not the zoom factor: fit-to-canvas is part of it.
+        zoom = f"  |  {shown / w * 100:.0f}%" if shown else ""
+        self.status.configure(text=f"{self.path.name}  |  {w}×{h}  |  {detail}{scope}{zoom}")
 
     def image_data(self) -> np.ndarray | None:
         if self.is_debayered and self.rgb is not None:
@@ -308,7 +318,7 @@ class FitsImageViewer:
         data = self.image_data()
         return detect_full_scale(data) if data is not None else float(DISPLAY_MAX)
 
-    def render(self) -> None:
+    def render(self, update_histogram: bool = True) -> None:
         data = self.image_data()
         if data is None:
             return
@@ -325,8 +335,11 @@ class FitsImageViewer:
         self.canvas.delete("all")
         self.canvas.create_image(0, 0, image=self.tk_image, anchor="nw")
         self.draw_active_area(size)
+        self.display_size = size
         self.canvas.configure(scrollregion=(0, 0, size[0], size[1]))
-        self.draw_histogram()
+        if update_histogram:  # the histogram only depends on the data, not on the zoom
+            self.draw_histogram()
+        self.update_status()
 
     def draw_active_area(self, size: tuple[int, int]) -> None:
         """Outline the active area while the masked border is on screen."""
@@ -340,10 +353,30 @@ class FitsImageViewer:
                                      outline=ACTIVE_AREA_COLOR, width=2)
 
     def on_zoom(self, event) -> None:
-        if self.image_data() is None:
+        direction = wheel_direction(event)
+        if direction == 0 or self.image_data() is None:
             return
-        self.zoom = min(8.0, max(0.25, self.zoom * (1.2 if event.delta > 0 else 1 / 1.2)))
-        self.render()
+        zoom = next_zoom(self.zoom, direction)
+        if zoom == self.zoom:
+            return
+        width, height = self.display_size
+        # Where the cursor sits in the image right now; it has to stay there.
+        anchor_x = image_anchor(self.canvas.canvasx(event.x), width)
+        anchor_y = image_anchor(self.canvas.canvasy(event.y), height)
+        self.zoom = zoom
+        self.render(update_histogram=False)
+        new_width, new_height = self.display_size
+        self.canvas.xview_moveto(anchor_scroll_fraction(anchor_x, new_width, event.x))
+        self.canvas.yview_moveto(anchor_scroll_fraction(anchor_y, new_height, event.y))
+
+    def reset_zoom(self, _event=None) -> None:
+        """Back to the fit-the-canvas view."""
+        if self.image_data() is None or self.zoom == 1.0:
+            return
+        self.zoom = 1.0
+        self.render(update_histogram=False)
+        self.canvas.xview_moveto(0.0)
+        self.canvas.yview_moveto(0.0)
 
     def draw_histogram(self) -> None:
         self.hist.delete("all")
@@ -622,6 +655,34 @@ def display_scale(shape, canvas_size, zoom: float = 1.0, enlarge: bool = True) -
     if not enlarge:  # small frames stay at their native pixel size
         fit = min(fit, 1.0)
     return fit * zoom
+
+
+def wheel_direction(event) -> int:
+    """+1 to zoom in, -1 to zoom out, 0 when the event carries no wheel tick."""
+    num = getattr(event, "num", None)
+    if num in (4, 5):  # X11 delivers wheel ticks as button presses
+        return 1 if num == 4 else -1
+    delta = getattr(event, "delta", 0) or 0
+    return 1 if delta > 0 else (-1 if delta < 0 else 0)
+
+
+def next_zoom(zoom: float, direction: int, step: float = ZOOM_STEP) -> float:
+    low, high = ZOOM_LIMITS
+    return min(high, max(low, zoom * (step if direction > 0 else 1 / step)))
+
+
+def image_anchor(position: float, length: int) -> float:
+    """Where a canvas coordinate falls in the image, as a 0-1 fraction."""
+    if length <= 0:
+        return 0.0
+    return min(1.0, max(0.0, position / length))
+
+
+def anchor_scroll_fraction(anchor: float, length: int, pointer: int) -> float:
+    """Scroll fraction that puts `anchor` back under the cursor at `pointer`."""
+    if length <= 0:
+        return 0.0
+    return min(1.0, max(0.0, (anchor * length - pointer) / length))
 
 
 def normalize_for_display(data: np.ndarray, full_scale: float = DISPLAY_MAX) -> np.ndarray:

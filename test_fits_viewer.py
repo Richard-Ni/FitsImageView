@@ -6,6 +6,10 @@ from fits_viewer import (
     compute_histogram_counts,
     decode_selection,
     display_scale,
+    anchor_scroll_fraction,
+    image_anchor,
+    next_zoom,
+    wheel_direction,
     detect_full_scale,
     extract_image_planes,
     fits_header_rows,
@@ -314,3 +318,47 @@ def test_display_scale_without_enlarge_only_shrinks():
     assert display_scale((100, 200), (400, 400), enlarge=False) == 1.0
     assert display_scale((100, 200), (400, 400), zoom=2.0, enlarge=False) == 2.0  # zoom still applies
     assert display_scale((4000, 2000), (400, 400), enlarge=False) == 0.1
+
+
+class FakeWheel:
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+
+def test_wheel_direction_reads_x11_button_events():
+    assert wheel_direction(FakeWheel(num=4)) == 1
+    assert wheel_direction(FakeWheel(num=5)) == -1
+
+
+def test_wheel_direction_reads_delta_on_windows_and_macos():
+    assert wheel_direction(FakeWheel(num=0, delta=120)) == 1
+    assert wheel_direction(FakeWheel(num=0, delta=-120)) == -1
+    assert wheel_direction(FakeWheel(num=0, delta=0)) == 0
+
+
+def test_next_zoom_steps_in_both_directions():
+    assert next_zoom(1.0, 1, step=2.0) == 2.0
+    assert next_zoom(1.0, -1, step=2.0) == 0.5
+
+
+def test_next_zoom_stops_at_the_limits():
+    assert next_zoom(1000.0, 1) == 32.0
+    assert next_zoom(0.001, -1) == 0.05
+
+
+def test_image_anchor_clamps_to_the_image():
+    assert image_anchor(50, 200) == 0.25
+    assert image_anchor(-10, 200) == 0.0
+    assert image_anchor(500, 200) == 1.0
+    assert image_anchor(50, 0) == 0.0
+
+
+def test_anchor_scroll_fraction_keeps_the_point_under_the_cursor():
+    # The point at 25% of a 400px image must land 40px into the viewport.
+    assert anchor_scroll_fraction(0.25, 400, 40) == 0.15
+
+
+def test_anchor_scroll_fraction_clamps_past_the_edges():
+    assert anchor_scroll_fraction(0.0, 400, 40) == 0.0
+    assert anchor_scroll_fraction(1.0, 400, 0) == 1.0
+    assert anchor_scroll_fraction(0.5, 0, 10) == 0.0
