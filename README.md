@@ -6,6 +6,7 @@
 - 显示二维 FITS 原始图像、三通道 RGB FITS（`NAXIS3=3`）、以及 DNG 的原始 Bayer 数据
 - 根据 FITS 头中的 `BAYERPAT`、或 DNG 中 LibRaw 报告的 CFA 排列（支持 RGGB、BGGR、GRBG、GBRG）执行 2×2 Debayer
 - 显示 RGB 直方图，固定 256 bins
+- `File Header` 标签页列出文件头关键词：FITS 逐个 HDU 的 header 卡片（关键词 / 值 / 注释），DNG 的 TIFF 主 IFD、原始数据 SubIFD 与 EXIF 标签
 - 直方图纵轴切换 Log / Linear，默认 Log
 - `Range` 量程档位：Auto / 8 / 10 / 12 / 14 / 16 位 / Float 0–1
 - 鼠标滚轮缩放，按住鼠标左键拖动查看大图

@@ -1,4 +1,5 @@
 import numpy as np
+from astropy.io import fits
 
 from fits_viewer import (
     bayer_pattern_from_raw,
@@ -6,6 +7,8 @@ from fits_viewer import (
     decode_selection,
     detect_full_scale,
     extract_image_planes,
+    fits_header_rows,
+    format_metadata_value,
     compute_histogram_map,
     debayer_bayer,
     histogram_bin_ranges,
@@ -16,6 +19,7 @@ from fits_viewer import (
     scale_span,
     robust_range,
     scale_to_display_range,
+    tiff_tag_name,
 )
 
 
@@ -241,3 +245,28 @@ def test_histogram_bin_ranges_follow_the_selected_scale():
     assert histogram_bin_ranges(255)[255] == (255, 255)
     low, high = histogram_bin_ranges(1.0)[255]
     assert round(low, 6) == 0.996094 and round(high, 6) == 1.0
+
+
+def test_format_metadata_value_joins_sequences_and_caps_length():
+    assert format_metadata_value((1, 2.5, "x")) == "1, 2.5, x"
+    assert format_metadata_value("a" * 20, limit=8) == "aaaaaaa…"
+
+
+def test_format_metadata_value_renders_binary_as_hex():
+    assert format_metadata_value(b"ArcBlue\x00") == "ArcBlue"
+    assert format_metadata_value(b"\x01\x01\x00\x00") == "01 01 00 00"
+
+
+def test_tiff_tag_name_falls_back_to_the_dng_table():
+    assert tiff_tag_name(271) == "Make"
+    assert tiff_tag_name(33422) == "CFAPattern"
+    assert tiff_tag_name(65000) == "Tag 65000"
+
+
+def test_fits_header_rows_keeps_keyword_value_and_comment():
+    header = fits.Header()
+    header["EXPTIME"] = (120.0, "Exposure time in seconds")
+    header["COMMENT"] = "written by a test"
+    rows = fits_header_rows(header, "HDU 0")
+    assert rows[0] == ("HDU 0", "EXPTIME", "120.0", "Exposure time in seconds")
+    assert rows[1] == ("HDU 0", "COMMENT", "written by a test", "")

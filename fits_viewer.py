@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlparse
 
 import numpy as np
 from astropy.io import fits
-from PIL import Image
+from PIL import Image, TiffImagePlugin, TiffTags
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -48,12 +48,26 @@ SCALE_OPTIONS: tuple[tuple[str, float | None], ...] = (
     ("Float 0-1", 1.0),
 )
 AUTO_SCALES = (255.0, 1023.0, 4095.0, 16383.0, 65535.0)
+METADATA_VALUE_LIMIT = 160
+# DNG/TIFF-EP tags Pillow's own table does not name.
+DNG_TAG_NAMES = {
+    33421: "CFARepeatPatternDim",
+    36880: "OffsetTime",
+    36881: "OffsetTimeOriginal",
+    36882: "OffsetTimeDigitized",
+    33422: "CFAPattern",
+    50829: "ActiveArea",
+    50830: "MaskedAreas",
+    51041: "NoiseProfile",
+    51043: "TimeCodes",
+}
 
 
 class LoadedImage(NamedTuple):
     data: np.ndarray
     pattern: str
     is_rgb: bool
+    metadata: tuple[tuple[str, str, str, str], ...] = ()
 
 
 class FitsImageViewer:
@@ -98,7 +112,7 @@ class FitsImageViewer:
         image_frame = ttk.Frame(body)
         image_frame.columnconfigure(0, weight=1)
         image_frame.rowconfigure(0, weight=1)
-        self.canvas = tk.Canvas(image_frame, background="#15181d", highlightthickness=0, cursor="crosshair")
+        self.canvas = tk.Canvas(image_frame, background="#404040", highlightthickness=0, cursor="crosshair")
         self.canvas.grid(row=0, column=0, sticky="nsew")
         xbar = ttk.Scrollbar(image_frame, orient="horizontal", command=self.canvas.xview)
         ybar = ttk.Scrollbar(image_frame, orient="vertical", command=self.canvas.yview)
@@ -120,11 +134,12 @@ class FitsImageViewer:
         self.root.bind_all("<Control-V>", self.paste_file)
         body.add(image_frame, weight=4)
 
-        hist_frame = ttk.LabelFrame(body, text="RGB Histogram (256 bins)", padding=8)
+        tabs = ttk.Notebook(body)
+        hist_frame = ttk.Frame(tabs, padding=8)
         hist_frame.columnconfigure(0, weight=1)
         hist_frame.rowconfigure(0, weight=3)
         hist_frame.rowconfigure(1, weight=2)
-        self.hist = tk.Canvas(hist_frame, background="#20242b", highlightthickness=0, width=360)
+        self.hist = tk.Canvas(hist_frame, background="#20242b", highlightthickness=0, width=380)
         self.hist.grid(row=0, column=0, sticky="nsew")
 
         table_frame = ttk.Frame(hist_frame)
@@ -143,7 +158,26 @@ class FitsImageViewer:
         self.hist_table.configure(yscrollcommand=table_ybar.set)
         self.hist_table.grid(row=0, column=0, sticky="nsew")
         table_ybar.grid(row=0, column=1, sticky="ns")
-        body.add(hist_frame, weight=2)
+        tabs.add(hist_frame, text="RGB Histogram")
+
+        meta_frame = ttk.Frame(tabs, padding=8)
+        meta_frame.columnconfigure(0, weight=1)
+        meta_frame.rowconfigure(0, weight=1)
+        meta_columns = ("group", "keyword", "value", "comment")
+        self.meta_table = ttk.Treeview(meta_frame, columns=meta_columns, show="headings")
+        meta_headings = {"group": "Group", "keyword": "Keyword", "value": "Value", "comment": "Comment"}
+        meta_widths = {"group": 74, "keyword": 185, "value": 240, "comment": 200}
+        for column in meta_columns:
+            self.meta_table.heading(column, text=meta_headings[column])
+            self.meta_table.column(column, width=meta_widths[column], anchor="w", stretch=column != "group")
+        meta_ybar = ttk.Scrollbar(meta_frame, orient="vertical", command=self.meta_table.yview)
+        meta_xbar = ttk.Scrollbar(meta_frame, orient="horizontal", command=self.meta_table.xview)
+        self.meta_table.configure(yscrollcommand=meta_ybar.set, xscrollcommand=meta_xbar.set)
+        self.meta_table.grid(row=0, column=0, sticky="nsew")
+        meta_ybar.grid(row=0, column=1, sticky="ns")
+        meta_xbar.grid(row=1, column=0, sticky="ew")
+        tabs.add(meta_frame, text="File Header")
+        body.add(tabs, weight=2)
 
     def open_file(self) -> None:
         filetypes = [
@@ -191,9 +225,16 @@ class FitsImageViewer:
             self.is_debayered = False
             self.debayer_button.configure(state="normal")
             detail = f"Bayer {loaded.pattern}"
+        self.show_metadata(loaded.metadata)
         h, w = loaded.data.shape[:2]
         self.status.configure(text=f"{self.path.name}  |  {w}×{h}  |  {detail}")
         self.render()
+
+    def show_metadata(self, rows: tuple[tuple[str, str, str, str], ...]) -> None:
+        for item in self.meta_table.get_children():
+            self.meta_table.delete(item)
+        for row in rows:
+            self.meta_table.insert("", "end", values=row)
 
     def debayer(self) -> None:
         if self.raw is None:
@@ -298,7 +339,7 @@ def load_image(filename: str) -> LoadedImage:
 
 def load_fits(filename: str) -> LoadedImage:
     with fits.open(filename, memmap=False) as hdul:
-        for hdu in hdul:
+        for index, hdu in enumerate(hdul):
             if hdu.data is None:
                 continue
             planes = extract_image_planes(hdu.data)
@@ -306,7 +347,11 @@ def load_fits(filename: str) -> LoadedImage:
                 continue
             data, is_rgb = planes
             pattern = normalize_bayer_pattern(str(hdu.header.get("BAYERPAT", "RGGB")))
-            return LoadedImage(data=np.asarray(data, dtype=np.float32), pattern=pattern, is_rgb=is_rgb)
+            rows = fits_header_rows(hdu.header, f"HDU {index}")
+            if index:  # The primary header usually carries the observation keywords.
+                rows = fits_header_rows(hdul[0].header, "HDU 0") + rows
+            return LoadedImage(data=np.asarray(data, dtype=np.float32), pattern=pattern,
+                               is_rgb=is_rgb, metadata=tuple(rows))
     raise ValueError("没有找到二维图像或 RGB 三通道 HDU")
 
 
@@ -329,15 +374,16 @@ def extract_image_planes(data) -> tuple[np.ndarray, bool] | None:
 def load_dng(filename: str) -> LoadedImage:
     if rawpy is None:
         raise ValueError("读取 DNG 需要 rawpy，请先执行 python -m pip install rawpy")
+    metadata = dng_metadata_rows(filename)
     with rawpy.imread(filename) as raw:
         pattern = bayer_pattern_from_raw(getattr(raw, "raw_pattern", None), raw.color_desc)
         if pattern is None:  # Linear/non-Bayer DNG: let LibRaw produce the RGB image.
             rgb = raw.postprocess(output_bps=16, no_auto_bright=True, use_camera_wb=True)
             data = np.asarray(rgb, dtype=np.float32) * (DISPLAY_MAX / 65535.0)
-            return LoadedImage(data=data, pattern="RGGB", is_rgb=True)
+            return LoadedImage(data=data, pattern="RGGB", is_rgb=True, metadata=metadata)
         black = np.asarray(raw.black_level_per_channel, dtype=np.float32)[raw.raw_colors_visible]
         data = scale_to_display_range(raw.raw_image_visible, black, raw.white_level)
-    return LoadedImage(data=data, pattern=pattern, is_rgb=False)
+    return LoadedImage(data=data, pattern=pattern, is_rgb=False, metadata=metadata)
 
 
 def bayer_pattern_from_raw(raw_pattern, color_desc) -> str | None:
@@ -355,6 +401,69 @@ def bayer_pattern_from_raw(raw_pattern, color_desc) -> str | None:
     if set(letters) != {"R", "G", "B"} or letters.count("G") != 2:
         return None
     return letters
+
+
+def fits_header_rows(header, group: str) -> list[tuple[str, str, str, str]]:
+    """Flatten a FITS header into (group, keyword, value, comment) rows."""
+    rows = []
+    for card in header.cards:
+        keyword = card.keyword or "COMMENT"  # blank-keyword cards are free text
+        if keyword in ("COMMENT", "HISTORY"):
+            rows.append((group, keyword, format_metadata_value(str(card.value)), ""))
+            continue
+        rows.append((group, keyword, format_metadata_value(card.value), str(card.comment or "")))
+    return rows
+
+
+def dng_metadata_rows(filename: str) -> tuple[tuple[str, str, str, str], ...]:
+    """Read the DNG's TIFF tags: the main IFD, the raw SubIFDs and the EXIF block."""
+    rows: list[tuple[str, str, str, str]] = []
+    try:
+        with Image.open(filename) as image:
+            main = image.tag_v2
+            rows.extend(tiff_ifd_rows(main, "IFD0"))
+            for index, offset in enumerate(main.get(330, ())):  # 330 = SubIFDs, where the raw plane lives
+                rows.extend(tiff_ifd_rows(read_tiff_ifd(image.fp, main, offset), f"SubIFD{index}"))
+            rows.extend(tiff_ifd_rows(image.getexif().get_ifd(0x8769), "Exif"))
+    except Exception:  # The header list is a bonus; never let it block opening the image.
+        return ()
+    return tuple(rows)
+
+
+def read_tiff_ifd(fp, reference, offset: int):
+    """Load the IFD at a byte offset, borrowing the file's byte order."""
+    header = b"II\x2a\x00\x08\x00\x00\x00" if reference._prefix == b"II" else b"MM\x00\x2a\x00\x00\x00\x08"
+    ifd = TiffImagePlugin.ImageFileDirectory_v2(ifh=header)
+    fp.seek(offset)
+    ifd.load(fp)
+    return ifd
+
+
+def tiff_ifd_rows(ifd, group: str) -> list[tuple[str, str, str, str]]:
+    return [(group, tiff_tag_name(tag), format_metadata_value(value), "") for tag, value in ifd.items()]
+
+
+def tiff_tag_name(tag: int) -> str:
+    name = TiffTags.lookup(tag).name
+    if name == "unknown":
+        return DNG_TAG_NAMES.get(tag, f"Tag {tag}")
+    return name
+
+
+def format_metadata_value(value, limit: int = METADATA_VALUE_LIMIT) -> str:
+    """One-line, length-capped text for a header value of any type."""
+    if isinstance(value, (bytes, bytearray)):
+        text = bytes(value).decode("latin-1").replace("\x00", "").strip()
+        if not text.isprintable():  # binary blobs read better as hex
+            text = bytes(value).hex(" ")
+    elif isinstance(value, bool):
+        text = "T" if value else "F"
+    elif isinstance(value, (tuple, list)):
+        text = ", ".join(format_metadata_value(item, limit) for item in value)
+    else:
+        text = str(value)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
 
 
 def scale_to_display_range(raw: np.ndarray, black_level, white_level) -> np.ndarray:
