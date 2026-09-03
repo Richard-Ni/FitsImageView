@@ -19,6 +19,7 @@ from fits_viewer import (
     histogram_bin_ranges,
     normalize_bayer_pattern,
     normalize_for_display,
+    reduction_factor,
     resolve_active_area,
     shift_bayer_pattern,
     parse_drop_filename,
@@ -27,6 +28,8 @@ from fits_viewer import (
     robust_range,
     scale_to_display_range,
     tiff_tag_name,
+    viewport_box,
+    viewport_offset,
 )
 
 
@@ -362,3 +365,30 @@ def test_anchor_scroll_fraction_clamps_past_the_edges():
     assert anchor_scroll_fraction(0.0, 400, 40) == 0.0
     assert anchor_scroll_fraction(1.0, 400, 0) == 1.0
     assert anchor_scroll_fraction(0.5, 0, 10) == 0.0
+
+
+def test_viewport_offset_clamps_the_window_inside_the_image():
+    assert viewport_offset(120.7, 400, 1000) == 120
+    assert viewport_offset(-30, 400, 1000) == 0
+    assert viewport_offset(900, 400, 1000) == 600  # cannot scroll past the right edge
+    assert viewport_offset(50, 400, 300) == 0  # image narrower than the window
+
+
+def test_viewport_box_maps_the_visible_window_back_onto_the_source():
+    # A 200x100 frame shown at 4x: the 400x200 window at (400, 200) covers its bottom-right quarter.
+    assert viewport_box((400, 200), (400, 200), (800, 400), (200, 100)) == (100.0, 50.0, 200.0, 100.0)
+    assert viewport_box((0, 0), (400, 200), (800, 400), (200, 100)) == (0.0, 0.0, 100.0, 50.0)
+
+
+def test_viewport_box_clips_to_the_source_and_survives_an_empty_display():
+    assert viewport_box((0, 0), (900, 500), (800, 400), (200, 100)) == (0.0, 0.0, 200.0, 100.0)
+    assert viewport_box((0, 0), (10, 10), (0, 0), (200, 100)) == (0.0, 0.0, 200.0, 100.0)
+
+
+def test_reduction_factor_keeps_the_prefiltered_frame_at_or_above_screen_size():
+    assert reduction_factor(1.0) == 1  # native size and larger need no prefilter
+    assert reduction_factor(4.0) == 1
+    assert reduction_factor(0.6) == 1
+    assert reduction_factor(0.5) == 2
+    assert reduction_factor(0.2) == 4
+    assert reduction_factor(0.01, limit=8) == 8  # the limit caps how far it shrinks

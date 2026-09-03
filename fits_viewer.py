@@ -91,6 +91,12 @@ class FitsImageViewer:
         self.zoom = 1.0
         self.display_size = (0, 0)
         self.tk_image: object | None = None
+        # 8-bit frame kept between renders so panning and zooming skip renormalising.
+        self._display_cache: Image.Image | None = None
+        self._display_key: float | None = None
+        self._reduced_cache: Image.Image | None = None
+        self._reduced_key: int | None = None
+        self._auto_scale: float | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -129,8 +135,8 @@ class FitsImageViewer:
         image_frame.rowconfigure(0, weight=1)
         self.canvas = tk.Canvas(image_frame, background="#404040", highlightthickness=0, cursor="crosshair")
         self.canvas.grid(row=0, column=0, sticky="nsew")
-        xbar = ttk.Scrollbar(image_frame, orient="horizontal", command=self.canvas.xview)
-        ybar = ttk.Scrollbar(image_frame, orient="vertical", command=self.canvas.yview)
+        xbar = ttk.Scrollbar(image_frame, orient="horizontal", command=self.on_xview)
+        ybar = ttk.Scrollbar(image_frame, orient="vertical", command=self.on_yview)
         xbar.grid(row=1, column=0, sticky="ew")
         ybar.grid(row=0, column=1, sticky="ns")
         self.canvas.configure(xscrollcommand=xbar.set, yscrollcommand=ybar.set)
@@ -140,7 +146,7 @@ class FitsImageViewer:
         self.canvas.bind("<Button-5>", self.on_zoom)
         self.canvas.bind("<Double-Button-1>", self.reset_zoom)
         self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
-        self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
+        self.canvas.bind("<B1-Motion>", self.on_pan)
         if DND_FILES:  # Whole window, so drops on the histogram pane land too.
             self.root.drop_target_register(DND_FILES)
             self.root.dnd_bind("<<Drop>>", self.on_drop)
@@ -234,6 +240,7 @@ class FitsImageViewer:
         self.active_area = None if loaded.is_rgb else loaded.active_area
         self.show_full.set(False)
         self.zoom = 1.0
+        self.invalidate_display()
         if loaded.is_rgb:  # Already demosaiced by the decoder, nothing left to debayer.
             self.raw = None
             self.rgb = loaded.data
@@ -270,6 +277,7 @@ class FitsImageViewer:
         return self.raw[top:bottom, left:right], shift_bayer_pattern(self.pattern, top, left)
 
     def toggle_full_frame(self) -> None:
+        self.invalidate_display()
         if self.is_debayered and self.raw is not None:  # re-decode from the newly chosen frame
             self.debayer()
             return
@@ -282,6 +290,7 @@ class FitsImageViewer:
             return
         self.rgb = debayer_bayer(frame, pattern)
         self.is_debayered = True
+        self.invalidate_display()
         self.update_status()
         self.render()
 
@@ -315,31 +324,97 @@ class FitsImageViewer:
                 if value is not None:
                     return value
                 break
-        data = self.image_data()
-        return detect_full_scale(data) if data is not None else float(DISPLAY_MAX)
+        if self._auto_scale is None:  # scanning the whole frame is too slow to redo per draw
+            data = self.image_data()
+            self._auto_scale = detect_full_scale(data) if data is not None else float(DISPLAY_MAX)
+        return self._auto_scale
 
-    def render(self, update_histogram: bool = True) -> None:
+    def invalidate_display(self) -> None:
+        """Drop the cached 8-bit frame; the next draw rebuilds it from the raw data."""
+        self._display_cache = None
+        self._display_key = None
+        self._reduced_cache = None
+        self._reduced_key = None
+        self._auto_scale = None
+
+    def display_source(self) -> Image.Image | None:
+        """The frame as an 8-bit image, rebuilt only when the data or the range changes."""
+        data = self.image_data()
+        if data is None:
+            return None
+        full_scale = self.resolved_full_scale()
+        if self._display_cache is None or self._display_key != full_scale:
+            self._display_cache = Image.fromarray(normalize_for_display(data, full_scale))
+            self._display_key = full_scale
+            self._reduced_cache = None
+            self._reduced_key = None
+        return self._display_cache
+
+    def reduced_source(self, source: Image.Image, scale: float) -> Image.Image:
+        """A pre-shrunk copy for zoomed-out views, so a wheel tick never filters the full frame."""
+        factor = reduction_factor(scale)
+        if factor == 1:
+            return source
+        if self._reduced_cache is None or self._reduced_key != factor:
+            self._reduced_cache = source.reduce(factor)
+            self._reduced_key = factor
+        return self._reduced_cache
+
+    def rescale(self) -> None:
+        """Recompute the on-screen size and scroll region for the current zoom."""
         data = self.image_data()
         if data is None:
             return
-        self.root.update_idletasks()
+        if self.canvas.winfo_width() <= 1:  # first render: the canvas has no geometry yet
+            self.root.update_idletasks()
         max_w = max(100, self.canvas.winfo_width() - 4)
         max_h = max(100, self.canvas.winfo_height() - 4)
         h, w = data.shape[:2]
         scale = display_scale(data.shape, (max_w, max_h), self.zoom, self.auto_enlarge.get())
-        display = normalize_for_display(data, self.resolved_full_scale())
-        size = (max(1, int(w * scale)), max(1, int(h * scale)))
-        image = Image.fromarray(display).resize(size, Image.Resampling.LANCZOS)
+        self.display_size = (max(1, int(w * scale)), max(1, int(h * scale)))
+        self.canvas.configure(scrollregion=(0, 0, self.display_size[0], self.display_size[1]))
+
+    def draw_viewport(self) -> None:
+        """Redraw the visible window only; the full zoomed image is never materialised."""
+        source = self.display_source()
+        if source is None:
+            return
+        width, height = self.display_size
+        view_w = max(1, min(self.canvas.winfo_width(), width))
+        view_h = max(1, min(self.canvas.winfo_height(), height))
+        x = viewport_offset(self.canvas.canvasx(0), view_w, width)
+        y = viewport_offset(self.canvas.canvasy(0), view_h, height)
+        source = self.reduced_source(source, width / max(1, source.size[0]))
+        box = viewport_box((x, y), (view_w, view_h), self.display_size, source.size)
+        # Enlarging shows the sensor pixels as they are; only shrinking needs filtering.
+        resample = Image.Resampling.NEAREST if source.size[0] <= width else Image.Resampling.LANCZOS
+        tile = source.resize((view_w, view_h), resample, box=box, reducing_gap=2.0)
         from PIL import ImageTk
-        self.tk_image = ImageTk.PhotoImage(image)
+        self.tk_image = ImageTk.PhotoImage(tile)
         self.canvas.delete("all")
-        self.canvas.create_image(0, 0, image=self.tk_image, anchor="nw")
-        self.draw_active_area(size)
-        self.display_size = size
-        self.canvas.configure(scrollregion=(0, 0, size[0], size[1]))
+        self.canvas.create_image(x, y, image=self.tk_image, anchor="nw")
+        self.draw_active_area(self.display_size)
+
+    def render(self, update_histogram: bool = True) -> None:
+        if self.image_data() is None:
+            return
+        self.rescale()
+        self.draw_viewport()
         if update_histogram:  # the histogram only depends on the data, not on the zoom
             self.draw_histogram()
         self.update_status()
+
+    def on_xview(self, *args) -> None:
+        self.canvas.xview(*args)
+        self.draw_viewport()
+
+    def on_yview(self, *args) -> None:
+        self.canvas.yview(*args)
+        self.draw_viewport()
+
+    def on_pan(self, event) -> None:
+        self.canvas.scan_dragto(event.x, event.y, gain=1)
+        self.draw_viewport()
 
     def draw_active_area(self, size: tuple[int, int]) -> None:
         """Outline the active area while the masked border is on screen."""
@@ -364,19 +439,23 @@ class FitsImageViewer:
         anchor_x = image_anchor(self.canvas.canvasx(event.x), width)
         anchor_y = image_anchor(self.canvas.canvasy(event.y), height)
         self.zoom = zoom
-        self.render(update_histogram=False)
+        self.rescale()
         new_width, new_height = self.display_size
         self.canvas.xview_moveto(anchor_scroll_fraction(anchor_x, new_width, event.x))
         self.canvas.yview_moveto(anchor_scroll_fraction(anchor_y, new_height, event.y))
+        self.draw_viewport()
+        self.update_status()
 
     def reset_zoom(self, _event=None) -> None:
         """Back to the fit-the-canvas view."""
         if self.image_data() is None or self.zoom == 1.0:
             return
         self.zoom = 1.0
-        self.render(update_histogram=False)
+        self.rescale()
         self.canvas.xview_moveto(0.0)
         self.canvas.yview_moveto(0.0)
+        self.draw_viewport()
+        self.update_status()
 
     def draw_histogram(self) -> None:
         self.hist.delete("all")
@@ -634,10 +713,13 @@ def scale_span(full_scale: float) -> float:
 def detect_full_scale(data: np.ndarray) -> float:
     """Guess the full-scale value from the data when the user picked Auto."""
     array = np.asarray(data)
-    finite = array[np.isfinite(array)]
-    if finite.size == 0:
+    if array.size == 0:
         return float(DISPLAY_MAX)
-    peak = float(finite.max())
+    if np.issubdtype(array.dtype, np.floating):  # only float frames can carry NaN/inf
+        array = array[np.isfinite(array)]
+        if array.size == 0:
+            return float(DISPLAY_MAX)
+    peak = float(array.max())
     if peak <= 1.0:  # normalised float data
         return 1.0
     return next((scale for scale in AUTO_SCALES if peak <= scale), peak)
@@ -683,6 +765,33 @@ def anchor_scroll_fraction(anchor: float, length: int, pointer: int) -> float:
     if length <= 0:
         return 0.0
     return min(1.0, max(0.0, (anchor * length - pointer) / length))
+
+
+def reduction_factor(scale: float, limit: int = 64) -> int:
+    """Power-of-two prefilter step that keeps the frame at or above its on-screen size."""
+    factor = 1
+    while factor * 2 <= limit and scale * factor * 2 <= 1.0:
+        factor *= 2
+    return factor
+
+
+def viewport_offset(position: float, view_length: int, total_length: int) -> int:
+    """Top-left of the visible window, clamped inside the scaled image."""
+    return int(min(max(0.0, position), max(0, total_length - view_length)))
+
+
+def viewport_box(offset, view, display_size, source_size) -> tuple[float, float, float, float]:
+    """Source-image rectangle that maps onto the visible part of the scaled image."""
+    width, height = display_size
+    src_w, src_h = source_size
+    if width <= 0 or height <= 0:
+        return (0.0, 0.0, float(src_w), float(src_h))
+    sx, sy = src_w / width, src_h / height
+    left = min(max(0.0, offset[0] * sx), src_w)
+    top = min(max(0.0, offset[1] * sy), src_h)
+    right = min(max(left, (offset[0] + view[0]) * sx), src_w)
+    bottom = min(max(top, (offset[1] + view[1]) * sy), src_h)
+    return (left, top, right, bottom)
 
 
 def normalize_for_display(data: np.ndarray, full_scale: float = DISPLAY_MAX) -> np.ndarray:
