@@ -13,5 +13,6 @@ htmlcov/
 
 # Qt6 build output and packages
 qt6/build/
+qt6/build-*/
 build/
 *.deb

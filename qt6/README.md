@@ -42,16 +42,14 @@ sudo apt install -y \
 - Qt 6.2+（开发与测试使用 6.4.2）
 - cfitsio 4.x（FITS 读写）
 - LibRaw 0.21+（DNG 解码；缺失时 CMake 会关闭 DNG 支持，FITS 仍可用）
-- edssdk 源码树（MTF 拉伸；默认找 `qt6/../../edssdk`，也可用 `-DEDS_SDK_DIR=/path/to/edssdk` 指定）
-  - 直接编译 `image/eds_rgb_stretch.c` 与 `image/eds_histogram.c`，deb 内是编译后的代码，
-    安装时不需要 edssdk。找不到时 MTF 按钮禁用，其余功能不受影响。
+- MTF 所需的 edssdk 代码已经内嵌在 `qt6/third_party/edssdk`，构建时不需要外部
+  edssdk 仓库或库文件；deb 内是编译后的代码，安装时也没有 edssdk 依赖。
 
 ## 构建与运行
 
 ```bash
 cd qt6
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DEDS_SDK_DIR=../../edssdk
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 
 # 运行
@@ -86,8 +84,7 @@ ctest --test-dir build --output-on-failure
 
 ```bash
 cd qt6
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DEDS_SDK_DIR=../../edssdk
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 cd build
 cpack -G DEB
@@ -96,13 +93,13 @@ cpack -G DEB
 产物为：
 
 ```text
-qt6/build/fitsviewer_1.3.0_amd64.deb
+qt6/build/fitsviewer_1.4.0_amd64.deb
 ```
 
 安装：
 
 ```bash
-sudo apt install ./fitsviewer_1.3.0_amd64.deb
+sudo apt install ./fitsviewer_1.4.0_amd64.deb
 ```
 
 安装后可以从应用菜单启动 “FITS / DNG Image Viewer”，或直接运行：
@@ -124,8 +121,8 @@ sudo apt remove fitsviewer
 查看包内容/依赖：
 
 ```bash
-dpkg-deb --info fitsviewer_1.3.0_amd64.deb
-dpkg-deb --contents fitsviewer_1.3.0_amd64.deb
+dpkg-deb --info fitsviewer_1.4.0_amd64.deb
+dpkg-deb --contents fitsviewer_1.4.0_amd64.deb
 ```
 
 安装布局：
@@ -165,6 +162,7 @@ qt6/
 ├── CMakeLists.txt              # 构建、测试、安装与 CPack DEB 配置
 ├── resources.qrc               # 窗口图标资源
 ├── packaging/                  # .desktop、hicolor 图标
+├── third_party/edssdk/         # 内嵌的 edssdk MTF/直方图 C 源与最小类型 shim
 ├── src/
 │   ├── ImageTypes.h            # ImageData / FrameView / ActiveArea / MetadataRow
 │   ├── ImageAlgorithms.*       # 归一化、直方图、Debayer、几何、元数据格式化
@@ -194,7 +192,9 @@ qt6/
   `color.maximum`。
 - **DNG 非 Bayer**：LibRaw 的 `dcraw_process` 输出 16-bit sRGB，再缩放到查看器统一的
   0–16383 空间，对应 Python 版 `raw.postprocess` 分支。
-- **MTF 拉伸**：直接复用 edssdk 的 `eds_rgb_stretch.c` / `eds_histogram.c`。按当前
+- **MTF 拉伸**：复用内嵌在 `third_party/edssdk` 的 edssdk `eds_rgb_stretch.c` /
+  `eds_histogram.c`（源码来自 edssdk commit `4f0a0c9`，仅将完整 `eds_types.h`
+  换成最小 shim）。按当前
   `Range` 把 float 样本映射到 8/10/12/14/16-bit 原生 DN（Float 0–1 映射到 16-bit），
   灰度帧复制成 RGB 后统计。edssdk 对每通道用 4096-bin 直方图求 median/MAD，生成
   shadows/highlights/midtones，再构建 3 张 LUT 并分块并行应用。默认参数为

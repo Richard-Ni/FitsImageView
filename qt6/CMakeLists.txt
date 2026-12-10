@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(FitsViewerQt VERSION 1.3.0 LANGUAGES C CXX
+project(FitsViewerQt VERSION 1.4.0 LANGUAGES C CXX
     DESCRIPTION "Qt6 FITS/DNG image viewer with Bayer debayering and RGB histograms")
 
 include(GNUInstallDirs)
@@ -45,31 +45,27 @@ set(FITSVIEWER_SOURCES
     src/MtfStretch.cpp
 )
 
-# edssdk's RGB48 MTF/LUT implementation is compiled directly from its source
-# tree so the viewer uses the exact same algorithm as the SDK.  The resulting
-# binary is self-contained for packaging.
-set(EDS_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../edssdk" CACHE PATH
-    "Path to the edssdk source tree")
-if(EXISTS "${EDS_SDK_DIR}/image/eds_rgb_stretch.c"
-   AND EXISTS "${EDS_SDK_DIR}/image/eds_histogram.c")
-    list(APPEND FITSVIEWER_SOURCES
-        "${EDS_SDK_DIR}/image/eds_rgb_stretch.c"
-        "${EDS_SDK_DIR}/image/eds_histogram.c")
-    set(FITSVIEWER_HAVE_EDS_MTF ON)
-    message(STATUS "edssdk MTF stretch enabled from ${EDS_SDK_DIR}")
-else()
-    set(FITSVIEWER_HAVE_EDS_MTF OFF)
-    message(WARNING "edssdk not found at ${EDS_SDK_DIR} - MTF stretch disabled")
-endif()
+# edssdk's RGB48 MTF/LUT implementation is vendored under third_party/edssdk.
+# It is compiled directly into the viewer, so no external edssdk checkout or
+# runtime dependency is required (including on Windows).
+list(APPEND FITSVIEWER_SOURCES
+    third_party/edssdk/include/eds_histogram.h
+    third_party/edssdk/include/eds_rgb_stretch.h
+    third_party/edssdk/include/eds_types.h
+    third_party/edssdk/src/eds_histogram.c
+    third_party/edssdk/src/eds_rgb_stretch.c
+)
+set(FITSVIEWER_HAVE_EDS_MTF ON)
 
 add_library(fitsviewer_core STATIC ${FITSVIEWER_SOURCES})
-target_include_directories(fitsviewer_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-if(FITSVIEWER_HAVE_EDS_MTF)
-    target_include_directories(fitsviewer_core PUBLIC "${EDS_SDK_DIR}/include")
-    target_compile_definitions(fitsviewer_core PUBLIC FITSVIEWER_HAVE_EDS_MTF=1)
-    if(UNIX)
-        target_link_libraries(fitsviewer_core PUBLIC m)
-    endif()
+target_include_directories(fitsviewer_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/edssdk/include
+)
+target_compile_definitions(fitsviewer_core PUBLIC FITSVIEWER_HAVE_EDS_MTF=1)
+if(UNIX)
+    target_link_libraries(fitsviewer_core PUBLIC m)
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(fitsviewer_core PRIVATE -Wall -Wextra -Wpedantic)
@@ -111,6 +107,8 @@ endforeach()
 install(FILES README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/fitsviewer)
 install(FILES docs/screenshot-fits.png docs/screenshot-dng-full.png docs/screenshot-mtf.png docs/screenshot-hover.png docs/screenshot-bayer-hist.png docs/screenshot-gray-hist.png
         DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/fitsviewer/docs)
+install(FILES third_party/edssdk/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/fitsviewer/third_party/edssdk)
 
 # ---- tests ---------------------------------------------------------------
 
