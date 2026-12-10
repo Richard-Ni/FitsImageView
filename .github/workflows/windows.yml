@@ -1,0 +1,104 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "qt6/**"
+      - ".github/workflows/windows.yml"
+  pull_request:
+    paths:
+      - "qt6/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows x64
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-qt6-base
+            mingw-w64-x86_64-qt6-tools
+            mingw-w64-x86_64-cfitsio
+            mingw-w64-x86_64-libraw
+            mingw-w64-x86_64-ntldd
+
+      - name: Configure
+        run: |
+          cmake -S qt6 -B build-win -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$MINGW_PREFIX"
+
+      - name: Build
+        run: |
+          cmake --build build-win --parallel
+
+      - name: Test
+        run: |
+          ctest --test-dir build-win --output-on-failure
+
+      - name: Stage Windows runtime
+        run: |
+          set -eux
+          cmake --install build-win --prefix build-win/stage
+          rm -rf build-win/stage/share
+          cp qt6/README.md build-win/stage/README.md
+          cp -r qt6/docs build-win/stage/docs
+          cp qt6/third_party/edssdk/README.md build-win/stage/THIRD_PARTY_edssdk.md
+
+          exe="build-win/stage/bin/fitsviewer.exe"
+          windeployqt --release --no-translations --no-opengl-sw "$exe"
+
+          # windeployqt handles Qt, but cfitsio/libraw and their MinGW
+          # dependencies must be collected from the recursive import graph.
+          ntldd -R "$exe" |
+            grep '=>' |
+            sed -E 's/.*=>[[:space:]]*//; s/[[:space:]]+\(0x[0-9a-fA-F]+\)$//' |
+            sort -u |
+            while IFS= read -r dll; do
+              [ -n "$dll" ] || continue
+              case "$dll" in
+                *"not found"*) continue ;;
+              esac
+              unix_path=$(cygpath -u "$dll" 2>/dev/null) || continue
+              case "$unix_path" in
+                */mingw64/bin/*) cp -f "$unix_path" build-win/stage/bin/ ;;
+              esac
+            done
+
+          ls -lh build-win/stage/bin
+          test -f build-win/stage/bin/fitsviewer.exe
+          test -f build-win/stage/bin/platforms/qwindows.dll
+
+      - name: Smoke-test staged runtime
+        run: |
+          set -eux
+          QT_QPA_PLATFORM=windows build-win/stage/bin/fitsviewer.exe --version
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitsviewer-windows-x64
+          path: build-win/stage
+          if-no-files-found: error
+          retention-days: 14

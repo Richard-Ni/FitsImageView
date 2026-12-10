@@ -136,13 +136,19 @@ if(BUILD_TESTING)
     target_link_libraries(test_mtf PRIVATE fitsviewer_core Qt6::Test)
     add_test(NAME mtf COMMAND test_mtf)
 
+    if(WIN32)
+        set(FITSVIEWER_TEST_PLATFORM "windows")
+    else()
+        set(FITSVIEWER_TEST_PLATFORM "offscreen")
+    endif()
     set_tests_properties(algorithms loaders ui mtf PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+        ENVIRONMENT "QT_QPA_PLATFORM=${FITSVIEWER_TEST_PLATFORM}"
         TIMEOUT 300)
 endif()
 
 # ---- Debian packaging ----------------------------------------------------
 
+if(UNIX AND NOT APPLE)
 set(CPACK_PACKAGE_NAME "fitsviewer")
 set(CPACK_PACKAGE_VENDOR "FitsImageView")
 set(CPACK_PACKAGE_CONTACT "FitsImageView maintainers <nilicheng@localhost>")
@@ -160,3 +166,4 @@ set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "qt6-qpa-plugins, qt6-gtk-platformtheme")
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_GENERATOR "DEB")
 include(CPack)
+endif()

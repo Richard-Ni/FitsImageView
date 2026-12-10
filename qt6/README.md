@@ -60,6 +60,43 @@ cmake --build build
 
 构建完成后可执行文件为 `qt6/build/fitsviewer`。
 
+## Windows 构建（MSYS2 / GitHub Actions）
+
+仓库已加入 [.github/workflows/windows.yml](../.github/workflows/windows.yml)：
+
+- 在 `windows-latest` runner 上用 MSYS2 MINGW64 构建 x64 版本
+- 安装 `mingw-w64-x86_64-{gcc,cmake,ninja,pkgconf,qt6-base,qt6-tools,cfitsio,libraw,ntldd}`
+- 构建后运行 CTest，再用 `windeployqt` + `ntldd -R` 收集 Qt/cfitsio/LibRaw 及其 MinGW DLL
+- 产物上传为 artifact：`fitsviewer-windows-x64`
+- 触发方式：push/PR 修改 `qt6/**`，或手动 `workflow_dispatch`
+
+下载 artifact 解压后运行：
+
+```text
+fitsviewer-windows-x64/
+├── bin/fitsviewer.exe
+├── bin/Qt6*.dll
+├── bin/platforms/qwindows.dll
+└── README.md
+```
+
+注意 Windows 版不是单文件 exe，必须保留 Qt 插件和 DLL；edssdk MTF 源码已经内嵌在
+`third_party/edssdk`，CI 不需要私有 edssdk 仓库。
+
+本地 Windows/MSYS2 构建：
+
+```bash
+pacman -S --needed \
+  mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja \
+  mingw-w64-x86_64-pkgconf mingw-w64-x86_64-qt6-base mingw-w64-x86_64-qt6-tools \
+  mingw-w64-x86_64-cfitsio mingw-w64-x86_64-libraw
+
+cd qt6
+cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win --parallel
+ctest --test-dir build-win --output-on-failure
+```
+
 ## 测试
 
 ```bash
