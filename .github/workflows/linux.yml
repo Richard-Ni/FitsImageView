@@ -71,7 +71,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config patchelf libfuse2 wget \
+            build-essential cmake ninja-build pkg-config patchelf libfuse2 wget xvfb \
             libgl1-mesa-dev libglx-dev libxkbcommon-dev \
             qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins \
             libcfitsio-dev libraw-dev
@@ -125,7 +125,8 @@ jobs:
 
             ls -lh ./*.AppImage
             appimage=$(ls ./*.AppImage | head -n 1)
-            QT_QPA_PLATFORM=offscreen "$appimage" --appimage-extract-and-run --version
+            # Only the xcb platform plugin is deployed, so smoke-test under Xvfb.
+            xvfb-run -a "$appimage" --appimage-extract-and-run --version
           } 2>&1 | tee appimage.log
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
