@@ -1,5 +1,8 @@
 # FITS / DNG Image Viewer
 
+> **Qt6 / C++ 重写版**：功能与下方 Python/Tkinter 版对齐，并增加 edssdk MTF 一键拉伸、Bayer/灰度直方图与鼠标悬浮像素读数，
+> 可打包成 Ubuntu `.deb`。构建、测试、安装方法见 [qt6/README.md](qt6/README.md)。
+
 一个基于 Tkinter 的 FITS / DNG 图像查看工具，支持：
 
 - 点击 `Open Image`、拖入、或用 `Ctrl+V` 粘贴路径打开 `.fits/.fit/.fts/.dng` 文件

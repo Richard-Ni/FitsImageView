@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=FITS / DNG Image Viewer
+Name[zh_CN]=FITS / DNG 图像查看器
+GenericName=Astronomy Image Viewer
+GenericName[zh_CN]=天文图像查看器
+Comment=View FITS and DNG images with Bayer debayering, RGB histograms and header inspection
+Comment[zh_CN]=查看 FITS/DNG 图像，支持 Bayer 去马赛克、RGB 直方图与文件头查看
+Exec=fitsviewer %f
+Icon=fitsviewer
+Terminal=false
+Categories=Graphics;Science;Viewer;
+MimeType=application/fits;image/fits;image/x-fits;image/x-adobe-dng;image/x-dng;
+Keywords=FITS;DNG;astronomy;image;Bayer;histogram;
+StartupNotify=true
+StartupWMClass=fitsviewer

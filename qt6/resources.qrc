@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file alias="fitsviewer.png">packaging/icons/fitsviewer-256.png</file>
+    </qresource>
+</RCC>
