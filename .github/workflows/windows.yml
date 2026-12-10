@@ -30,23 +30,25 @@ jobs:
       - name: Set up MSYS2
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-qt6-base
-            mingw-w64-x86_64-qt6-tools
-            mingw-w64-x86_64-cfitsio
-            mingw-w64-x86_64-libraw
-            mingw-w64-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-cfitsio
+            mingw-w64-ucrt-x86_64-libraw
+            mingw-w64-ucrt-x86_64-ntldd
 
       - name: Configure
         run: |
           cmake -S qt6 -B build-win -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
             -DCMAKE_PREFIX_PATH="$MINGW_PREFIX"
 
       - name: Build
@@ -82,7 +84,7 @@ jobs:
               esac
               unix_path=$(cygpath -u "$dll" 2>/dev/null) || continue
               case "$unix_path" in
-                */mingw64/bin/*) cp -f "$unix_path" build-win/stage/bin/ ;;
+                */ucrt64/bin/*) cp -f "$unix_path" build-win/stage/bin/ ;;
               esac
             done
 
