@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 jobs:
-  build-linux:
-    name: Build Linux x64
+  build-deb:
+    name: Build Debian package
     runs-on: ubuntu-latest
 
     steps:
@@ -34,26 +34,140 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -S qt6 -B build-linux -G Ninja \
+          cmake -S qt6 -B build-deb -G Ninja \
             -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
         run: |
-          cmake --build build-linux --parallel
+          cmake --build build-deb --parallel
 
       - name: Test
         run: |
-          ctest --test-dir build-linux --output-on-failure
+          ctest --test-dir build-deb --output-on-failure
 
       - name: Build Debian package
         run: |
-          cd build-linux
+          cd build-deb
           cpack -G DEB
 
       - name: Upload Debian package
         uses: actions/upload-artifact@v4
         with:
-          name: fitsviewer-linux-x64
-          path: build-linux/*.deb
+          name: fitsviewer-linux-deb
+          path: build-deb/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+  build-appimage:
+    name: Build AppImage
+    # Build on the older LTS so the AppImage keeps a lower glibc baseline.
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config patchelf libfuse2 wget \
+            qt6-base-dev qt6-base-dev-tools qt6-qpa-plugins \
+            libcfitsio-dev libraw-dev
+
+      - name: Configure
+        run: |
+          cmake -S qt6 -B build-appimage -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: |
+          cmake --build build-appimage --parallel
+
+      - name: Test
+        run: |
+          ctest --test-dir build-appimage --output-on-failure
+
+      - name: Build AppImage
+        run: |
+          set -eux
+          wget -q -O linuxdeploy \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q -O linuxdeploy-plugin-qt \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy linuxdeploy-plugin-qt
+
+          # Ubuntu 22.04's Qt6 qmake is qmake6; linuxdeploy-plugin-qt expects qmake.
+          mkdir -p tools
+          ln -sf "$(command -v qmake6)" tools/qmake
+          export PATH="$PWD/tools:$PWD:$PATH"
+          export QMAKE="$PWD/tools/qmake"
+          export APPIMAGE_EXTRACT_AND_RUN=1
+
+          cp qt6/packaging/icons/fitsviewer-256.png fitsviewer.png
+          ./linuxdeploy \
+            --appdir AppDir \
+            --executable build-appimage/fitsviewer \
+            --desktop-file qt6/packaging/fitsviewer.desktop \
+            --icon-file fitsviewer.png \
+            --plugin qt \
+            --output appimage
+
+          ls -lh ./*.AppImage
+          appimage=$(ls ./*.AppImage | head -n 1)
+          QT_QPA_PLATFORM=offscreen "$appimage" --appimage-extract-and-run --version
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitsviewer-linux-appimage
+          path: ./*.AppImage
+          if-no-files-found: error
+          retention-days: 14
+
+  build-rpm:
+    name: Build RPM package
+    runs-on: ubuntu-latest
+    container: fedora:latest
+
+    steps:
+      - name: Bootstrap container
+        run: |
+          dnf install -y git tar
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          dnf install -y \
+            cmake ninja-build gcc-c++ \
+            qt6-qtbase-devel qt6-qtbase \
+            cfitsio-devel LibRaw-devel \
+            pkgconf-pkg-config rpm-build
+
+      - name: Configure
+        run: |
+          cmake -S qt6 -B build-rpm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: |
+          cmake --build build-rpm --parallel
+
+      - name: Test
+        run: |
+          ctest --test-dir build-rpm --output-on-failure
+
+      - name: Build RPM package
+        run: |
+          cd build-rpm
+          cpack -G RPM
+
+      - name: Upload RPM package
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitsviewer-linux-rpm
+          path: build-rpm/*.rpm
           if-no-files-found: error
           retention-days: 14

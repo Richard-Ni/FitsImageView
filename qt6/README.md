@@ -64,11 +64,33 @@ cmake --build build
 
 | 平台 | workflow | 产物 |
 | --- | --- | --- |
-| Linux x64 | [linux.yml](../.github/workflows/linux.yml) | `fitsviewer-linux-x64`（`.deb`） |
+| Linux x64 | [linux.yml](../.github/workflows/linux.yml) | `fitsviewer-linux-deb`、`fitsviewer-linux-appimage`、`fitsviewer-linux-rpm` |
 | macOS | [macos.yml](../.github/workflows/macos.yml) | `fitsviewer-macos`（`.app` 的 zip） |
 | Windows x64 | [windows.yml](../.github/workflows/windows.yml) | `fitsviewer-windows-x64`（exe + DLL） |
 
-Linux 使用 Ubuntu runner 的 Qt6/cfitsio/LibRaw 包构建并跑 CTest，然后 `cpack -G DEB`。
+Linux 分成三个 job：
+
+- `build-deb`：Ubuntu 24.04 runner，构建并 `cpack -G DEB`
+- `build-appimage`：Ubuntu 22.04 runner（更低的 glibc 基线），用 `linuxdeploy` + Qt 插件打包 AppImage
+- `build-rpm`：Fedora 容器，`cpack -G RPM`，产物可用 `dnf`/`yum` 安装
+
+Linux 安装方式：
+
+```bash
+# Debian / Ubuntu
+sudo apt install ./fitsviewer_*.deb
+
+# Fedora / RHEL / Rocky / AlmaLinux
+sudo dnf install ./fitsviewer-*.rpm
+# 或
+sudo yum localinstall ./fitsviewer-*.rpm
+
+# AppImage
+chmod +x fitsviewer-*.AppImage
+./fitsviewer-*.AppImage
+# 没有 FUSE 时：
+./fitsviewer-*.AppImage --appimage-extract-and-run
+```
 macOS 使用 Homebrew Qt/cfitsio/LibRaw，构建 `.app` 后用 `macdeployqt` + `dylibbundler`
 把 Qt 和第三方 dylib 收进 bundle，再做 ad-hoc codesign。
 
