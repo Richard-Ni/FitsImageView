@@ -249,7 +249,9 @@ void UiTest::grayscaleHistogramHasOneColumn()
     QCOMPARE(histogramTable->model()->headerData(2, Qt::Horizontal).toString(),
              QStringLiteral("Gray"));
 
-    QTest::mouseMove(view->viewport(), QPoint(10, 10));
+    QMouseEvent move(QEvent::MouseMove, QPointF(10, 10), QPointF(10, 10), Qt::NoButton,
+                     Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &move);
     QCoreApplication::processEvents();
     QVERIFY2(pixelLabel->text().contains(QStringLiteral("x=0")),
              qPrintable(pixelLabel->text()));

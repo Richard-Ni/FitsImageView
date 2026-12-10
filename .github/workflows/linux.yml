@@ -98,32 +98,41 @@ jobs:
 
       - name: Build AppImage
         run: |
-          set -eux
-          wget -q -O linuxdeploy \
-            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
-          wget -q -O linuxdeploy-plugin-qt \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
-          chmod +x linuxdeploy linuxdeploy-plugin-qt
+          set -ux
+          {
+            set -e
+            wget -q -O linuxdeploy \
+              https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+            wget -q -O linuxdeploy-plugin-qt \
+              https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+            chmod +x linuxdeploy linuxdeploy-plugin-qt
 
-          # Ubuntu 22.04's Qt6 qmake is qmake6; linuxdeploy-plugin-qt expects qmake.
-          mkdir -p tools
-          ln -sf "$(command -v qmake6)" tools/qmake
-          export PATH="$PWD/tools:$PWD:$PATH"
-          export QMAKE="$PWD/tools/qmake"
-          export APPIMAGE_EXTRACT_AND_RUN=1
+            # Ubuntu 22.04's Qt6 qmake is qmake6; linuxdeploy-plugin-qt expects qmake.
+            mkdir -p tools
+            ln -sf "$(command -v qmake6)" tools/qmake
+            export PATH="$PWD/tools:$PWD:$PATH"
+            export QMAKE="$PWD/tools/qmake"
+            export APPIMAGE_EXTRACT_AND_RUN=1
 
-          cp qt6/packaging/icons/fitsviewer-256.png fitsviewer.png
-          ./linuxdeploy \
-            --appdir AppDir \
-            --executable build-appimage/fitsviewer \
-            --desktop-file qt6/packaging/fitsviewer.desktop \
-            --icon-file fitsviewer.png \
-            --plugin qt \
-            --output appimage
+            cp qt6/packaging/icons/fitsviewer-256.png fitsviewer.png
+            ./linuxdeploy \
+              --appdir AppDir \
+              --executable build-appimage/fitsviewer \
+              --desktop-file qt6/packaging/fitsviewer.desktop \
+              --icon-file fitsviewer.png \
+              --plugin qt \
+              --output appimage
 
-          ls -lh ./*.AppImage
-          appimage=$(ls ./*.AppImage | head -n 1)
-          QT_QPA_PLATFORM=offscreen "$appimage" --appimage-extract-and-run --version
+            ls -lh ./*.AppImage
+            appimage=$(ls ./*.AppImage | head -n 1)
+            QT_QPA_PLATFORM=offscreen "$appimage" --appimage-extract-and-run --version
+          } 2>&1 | tee appimage.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            message=$(tail -n 40 appimage.log | tr '\n' ' ')
+            echo "::error title=AppImage build failed::$message"
+            exit "$status"
+          fi
 
       - name: Upload AppImage
         uses: actions/upload-artifact@v4

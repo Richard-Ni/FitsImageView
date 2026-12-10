@@ -59,36 +59,45 @@ jobs:
 
       - name: Stage macOS app bundle
         run: |
-          set -eux
-          cmake --install build-macos --prefix stage-macos
-          rm -rf stage-macos/share
+          set -ux
+          {
+            set -e
+            cmake --install build-macos --prefix stage-macos
+            rm -rf stage-macos/share
 
-          APP="stage-macos/fitsviewer.app"
-          test -d "$APP"
+            APP="stage-macos/fitsviewer.app"
+            test -d "$APP"
 
-          MACDEPLOYQT="$(command -v macdeployqt || true)"
-          if [ -z "$MACDEPLOYQT" ]; then
-            MACDEPLOYQT="$(brew --prefix qtbase)/bin/macdeployqt"
+            MACDEPLOYQT="$(command -v macdeployqt || true)"
+            if [ -z "$MACDEPLOYQT" ]; then
+              MACDEPLOYQT="$(brew --prefix qtbase)/bin/macdeployqt"
+            fi
+            test -x "$MACDEPLOYQT"
+            "$MACDEPLOYQT" "$APP" -always-overwrite -no-translations
+            dylibbundler -od -b \
+              -x "$APP/Contents/MacOS/fitsviewer" \
+              -d "$APP/Contents/Frameworks" \
+              -p "@executable_path/../Frameworks"
+            codesign --force --deep --sign - "$APP"
+
+            # macdeployqt normally deploys platform plugins; make sure the
+            # headless offscreen plugin is present for the smoke test/CI use.
+            if [ -f "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib" ]; then
+              export QT_QPA_PLATFORM=offscreen
+            else
+              export QT_QPA_PLATFORM=cocoa
+            fi
+            "$APP/Contents/MacOS/fitsviewer" --version
+
+            ditto -c -k --sequesterRsrc --keepParent "$APP" fitsviewer-macos.zip
+            ls -lh fitsviewer-macos.zip
+          } 2>&1 | tee stage-macos.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            message=$(tail -n 40 stage-macos.log | tr '\n' ' ')
+            echo "::error title=macOS staging failed::$message"
+            exit "$status"
           fi
-          test -x "$MACDEPLOYQT"
-          "$MACDEPLOYQT" "$APP" -always-overwrite -no-translations
-          dylibbundler -od -b \
-            -x "$APP/Contents/MacOS/fitsviewer" \
-            -d "$APP/Contents/Frameworks" \
-            -p "@executable_path/../Frameworks"
-          codesign --force --deep --sign - "$APP"
-
-          # macdeployqt normally deploys platform plugins; make sure the
-          # headless offscreen plugin is present for the smoke test/CI use.
-          if [ -f "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib" ]; then
-            export QT_QPA_PLATFORM=offscreen
-          else
-            export QT_QPA_PLATFORM=cocoa
-          fi
-          "$APP/Contents/MacOS/fitsviewer" --version
-
-          ditto -c -k --sequesterRsrc --keepParent "$APP" fitsviewer-macos.zip
-          ls -lh fitsviewer-macos.zip
 
       - name: Upload macOS app
         uses: actions/upload-artifact@v4

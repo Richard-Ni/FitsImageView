@@ -65,7 +65,14 @@ jobs:
 
       - name: Test
         run: |
-          ctest --test-dir build-win --output-on-failure
+          set +e
+          ctest --test-dir build-win --output-on-failure 2>&1 | tee test-windows.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            message=$(tail -n 40 test-windows.log | tr '\n' ' ')
+            echo "::error title=Windows CTest failed::$message"
+            exit "$status"
+          fi
 
       - name: Stage Windows runtime
         run: |
