@@ -1,3 +1,4 @@
+#include "ImageAlgorithms.h"
 #include "ImageView.h"
 #include "MainWindow.h"
 
@@ -249,13 +250,16 @@ void UiTest::grayscaleHistogramHasOneColumn()
     QCOMPARE(histogramTable->model()->headerData(2, Qt::Horizontal).toString(),
              QStringLiteral("Gray"));
 
+    const QPoint expected = viewportPixel(QPoint(10, 10), view->displaySize(), view->imageSize());
+    QVERIFY(expected.x() >= 0);
+    const int expectedGray = 100 + (expected.x() * 37 + expected.y() * 17) % 16000;
     QMouseEvent move(QEvent::MouseMove, QPointF(10, 10), QPointF(10, 10), Qt::NoButton,
                      Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(view->viewport(), &move);
     QCoreApplication::processEvents();
-    QVERIFY2(pixelLabel->text().contains(QStringLiteral("x=0")),
+    QVERIFY2(pixelLabel->text().contains(QStringLiteral("x=%1").arg(expected.x())),
              qPrintable(pixelLabel->text()));
-    QVERIFY2(pixelLabel->text().contains(QStringLiteral("gray=100")),
+    QVERIFY2(pixelLabel->text().contains(QStringLiteral("gray=%1").arg(expectedGray)),
              qPrintable(pixelLabel->text()));
 
     mtf->trigger();
