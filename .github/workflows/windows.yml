@@ -45,11 +45,19 @@ jobs:
 
       - name: Configure
         run: |
+          set +e
+          prefix_win=$(cygpath -w "$MINGW_PREFIX")
           cmake -S qt6 -B build-win -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc \
             -DCMAKE_CXX_COMPILER=g++ \
-            -DCMAKE_PREFIX_PATH="$MINGW_PREFIX"
+            -DCMAKE_PREFIX_PATH="$prefix_win" 2>&1 | tee configure.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            message=$(tail -n 12 configure.log | tr '\n' ' ')
+            echo "::error title=CMake configure failed::$message"
+            exit "$status"
+          fi
 
       - name: Build
         run: |
