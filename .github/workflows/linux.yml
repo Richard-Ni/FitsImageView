@@ -77,8 +77,15 @@ jobs:
 
       - name: Configure
         run: |
+          set +e
           cmake -S qt6 -B build-appimage -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release
+            -DCMAKE_BUILD_TYPE=Release 2>&1 | tee configure.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            message=$(tail -n 15 configure.log | tr '\n' ' ')
+            echo "::error title=AppImage CMake configure failed::$message"
+            exit "$status"
+          fi
 
       - name: Build
         run: |
