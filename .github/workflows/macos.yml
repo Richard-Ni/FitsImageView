@@ -73,7 +73,7 @@ jobs:
               MACDEPLOYQT="$(brew --prefix qtbase)/bin/macdeployqt"
             fi
             test -x "$MACDEPLOYQT"
-            "$MACDEPLOYQT" "$APP" -always-overwrite -no-translations
+            "$MACDEPLOYQT" "$APP" -always-overwrite
             dylibbundler -od -b \
               -x "$APP/Contents/MacOS/fitsviewer" \
               -d "$APP/Contents/Frameworks" \
