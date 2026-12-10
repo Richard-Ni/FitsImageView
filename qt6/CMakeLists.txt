@@ -13,9 +13,37 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(CFITSIO REQUIRED IMPORTED_TARGET cfitsio)
-pkg_check_modules(LIBRAW IMPORTED_TARGET libraw)
+
+if(WIN32)
+    # MSYS2 .pc files contain POSIX prefixes (/ucrt64/include) that native
+    # Windows CMake does not understand, so locate the libraries directly.
+    find_path(CFITSIO_INCLUDE_DIR NAMES fitsio.h)
+    find_library(CFITSIO_LIBRARY NAMES cfitsio)
+    if(NOT CFITSIO_INCLUDE_DIR OR NOT CFITSIO_LIBRARY)
+        message(FATAL_ERROR "cfitsio not found (fitsio.h / libcfitsio)")
+    endif()
+    add_library(PkgConfig::CFITSIO UNKNOWN IMPORTED)
+    set_target_properties(PkgConfig::CFITSIO PROPERTIES
+        IMPORTED_LOCATION "${CFITSIO_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${CFITSIO_INCLUDE_DIR}"
+    )
+
+    find_path(LIBRAW_INCLUDE_DIR NAMES libraw/libraw.h)
+    find_library(LIBRAW_LIBRARY NAMES raw libraw)
+    if(LIBRAW_INCLUDE_DIR AND LIBRAW_LIBRARY)
+        add_library(PkgConfig::LIBRAW UNKNOWN IMPORTED)
+        set_target_properties(PkgConfig::LIBRAW PROPERTIES
+            IMPORTED_LOCATION "${LIBRAW_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${LIBRAW_INCLUDE_DIR}"
+        )
+        set(LIBRAW_FOUND TRUE)
+        set(LIBRAW_VERSION "system")
+    endif()
+else()
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(CFITSIO REQUIRED IMPORTED_TARGET cfitsio)
+    pkg_check_modules(LIBRAW IMPORTED_TARGET libraw)
+endif()
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
