@@ -73,11 +73,13 @@ jobs:
               MACDEPLOYQT="$(brew --prefix qtbase)/bin/macdeployqt"
             fi
             test -x "$MACDEPLOYQT"
-            "$MACDEPLOYQT" "$APP" -always-overwrite
+            # Collect non-Qt dylibs first; dylibbundler clears its output
+            # directory, which would delete Qt frameworks deployed earlier.
             dylibbundler -od -b \
               -x "$APP/Contents/MacOS/fitsviewer" \
               -d "$APP/Contents/Frameworks" \
               -p "@executable_path/../Frameworks"
+            "$MACDEPLOYQT" "$APP" -always-overwrite
             codesign --force --deep --sign - "$APP"
 
             # macdeployqt normally deploys platform plugins; make sure the
