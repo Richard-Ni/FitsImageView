@@ -227,6 +227,7 @@ void UiTest::grayscaleHistogramHasOneColumn()
     QCoreApplication::processEvents();
     QVERIFY(window.loadFile(path));
     QCoreApplication::processEvents();
+    QTest::qWait(50);
 
     auto* view = window.findChild<ImageView*>(QStringLiteral("imageView"));
     QVERIFY(view);
@@ -248,12 +249,12 @@ void UiTest::grayscaleHistogramHasOneColumn()
     QCOMPARE(histogramTable->model()->headerData(2, Qt::Horizontal).toString(),
              QStringLiteral("Gray"));
 
-    QMouseEvent move(QEvent::MouseMove, QPointF(10, 10), QPointF(10, 10), Qt::NoButton,
-                     Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(view->viewport(), &move);
+    QTest::mouseMove(view->viewport(), QPoint(10, 10));
     QCoreApplication::processEvents();
-    QVERIFY(pixelLabel->text().contains(QStringLiteral("x=0")));
-    QVERIFY(pixelLabel->text().contains(QStringLiteral("gray=100")));
+    QVERIFY2(pixelLabel->text().contains(QStringLiteral("x=0")),
+             qPrintable(pixelLabel->text()));
+    QVERIFY2(pixelLabel->text().contains(QStringLiteral("gray=100")),
+             qPrintable(pixelLabel->text()));
 
     mtf->trigger();
     QCoreApplication::processEvents();
