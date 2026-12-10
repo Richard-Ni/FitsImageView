@@ -1,0 +1,59 @@
+name: Linux
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "qt6/**"
+      - ".github/workflows/linux.yml"
+  pull_request:
+    paths:
+      - "qt6/**"
+      - ".github/workflows/linux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux x64
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential dpkg-dev cmake ninja-build pkg-config \
+            qt6-base-dev qt6-qpa-plugins \
+            libcfitsio-dev libraw-dev
+
+      - name: Configure
+        run: |
+          cmake -S qt6 -B build-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: |
+          cmake --build build-linux --parallel
+
+      - name: Test
+        run: |
+          ctest --test-dir build-linux --output-on-failure
+
+      - name: Build Debian package
+        run: |
+          cd build-linux
+          cpack -G DEB
+
+      - name: Upload Debian package
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitsviewer-linux-x64
+          path: build-linux/*.deb
+          if-no-files-found: error
+          retention-days: 14

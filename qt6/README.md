@@ -60,6 +60,37 @@ cmake --build build
 
 构建完成后可执行文件为 `qt6/build/fitsviewer`。
 
+## 跨平台 CI（Linux / macOS / Windows）
+
+| 平台 | workflow | 产物 |
+| --- | --- | --- |
+| Linux x64 | [linux.yml](../.github/workflows/linux.yml) | `fitsviewer-linux-x64`（`.deb`） |
+| macOS | [macos.yml](../.github/workflows/macos.yml) | `fitsviewer-macos`（`.app` 的 zip） |
+| Windows x64 | [windows.yml](../.github/workflows/windows.yml) | `fitsviewer-windows-x64`（exe + DLL） |
+
+Linux 使用 Ubuntu runner 的 Qt6/cfitsio/LibRaw 包构建并跑 CTest，然后 `cpack -G DEB`。
+macOS 使用 Homebrew Qt/cfitsio/LibRaw，构建 `.app` 后用 `macdeployqt` + `dylibbundler`
+把 Qt 和第三方 dylib 收进 bundle，再做 ad-hoc codesign。
+
+macOS 下载的 zip 解压后可直接运行 `fitsviewer.app`；由于是 ad-hoc 签名，首次打开可能需要在
+“系统设置 → 隐私与安全性”中允许，或执行：
+
+```bash
+xattr -dr com.apple.quarantine fitsviewer.app
+```
+
+本地 macOS 构建：
+
+```bash
+brew install cmake ninja qt cfitsio libraw pkg-config
+cd qt6
+export PKG_CONFIG_PATH="$(brew --prefix cfitsio)/lib/pkgconfig:$(brew --prefix libraw)/lib/pkgconfig"
+cmake -S . -B build-macos -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix qt);$(brew --prefix cfitsio);$(brew --prefix libraw)"
+cmake --build build-macos --parallel
+ctest --test-dir build-macos --output-on-failure
+```
+
 ## Windows 构建（MSYS2 / GitHub Actions）
 
 仓库已加入 [.github/workflows/windows.yml](../.github/workflows/windows.yml)：

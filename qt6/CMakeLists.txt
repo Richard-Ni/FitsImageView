@@ -92,7 +92,7 @@ target_include_directories(fitsviewer_core
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/edssdk/include
 )
 target_compile_definitions(fitsviewer_core PUBLIC FITSVIEWER_HAVE_EDS_MTF=1)
-if(UNIX)
+if(UNIX AND NOT APPLE)
     target_link_libraries(fitsviewer_core PUBLIC m)
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -115,16 +115,29 @@ else()
     message(WARNING "LibRaw not found - DNG support disabled")
 endif()
 
-add_executable(fitsviewer
-    src/main.cpp
-    resources.qrc
-)
+if(APPLE)
+    add_executable(fitsviewer MACOSX_BUNDLE
+        src/main.cpp
+        resources.qrc
+    )
+    set_target_properties(fitsviewer PROPERTIES
+        MACOSX_BUNDLE_BUNDLE_NAME "FITS / DNG Image Viewer"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.fitsimageviewer.app"
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+    )
+else()
+    add_executable(fitsviewer
+        src/main.cpp
+        resources.qrc
+    )
+endif()
 target_link_libraries(fitsviewer PRIVATE fitsviewer_core)
 target_compile_definitions(fitsviewer PRIVATE FITSVIEWER_VERSION="${PROJECT_VERSION}")
 
 # ---- install layout -----------------------------------------------------
 
-install(TARGETS fitsviewer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS fitsviewer RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} BUNDLE DESTINATION .)
 install(FILES packaging/fitsviewer.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 foreach(size 16 22 24 32 48 64 128 256)

@@ -1,0 +1,92 @@
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "qt6/**"
+      - ".github/workflows/macos.yml"
+  pull_request:
+    paths:
+      - "qt6/**"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Build macOS app
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew install cmake ninja qt cfitsio libraw pkg-config dylibbundler
+
+      - name: Configure
+        run: |
+          set -eux
+          QT_PREFIX="$(brew --prefix qt)"
+          if [ ! -f "$QT_PREFIX/lib/cmake/Qt6/Qt6Config.cmake" ]; then
+            QT_PREFIX="$(brew --prefix qtbase)"
+          fi
+          CFITSIO_PREFIX="$(brew --prefix cfitsio)"
+          LIBRAW_PREFIX="$(brew --prefix libraw)"
+          export PKG_CONFIG_PATH="$CFITSIO_PREFIX/lib/pkgconfig:$LIBRAW_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          cmake -S qt6 -B build-macos -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_PREFIX;$CFITSIO_PREFIX;$LIBRAW_PREFIX"
+
+      - name: Build
+        run: |
+          cmake --build build-macos --parallel
+
+      - name: Test
+        run: |
+          ctest --test-dir build-macos --output-on-failure
+
+      - name: Stage macOS app bundle
+        run: |
+          set -eux
+          cmake --install build-macos --prefix stage-macos
+          rm -rf stage-macos/share
+
+          APP="stage-macos/fitsviewer.app"
+          test -d "$APP"
+
+          MACDEPLOYQT="$(command -v macdeployqt || true)"
+          if [ -z "$MACDEPLOYQT" ]; then
+            MACDEPLOYQT="$(brew --prefix qtbase)/bin/macdeployqt"
+          fi
+          test -x "$MACDEPLOYQT"
+          "$MACDEPLOYQT" "$APP" -always-overwrite -no-translations
+          dylibbundler -od -b \
+            -x "$APP/Contents/MacOS/fitsviewer" \
+            -d "$APP/Contents/Frameworks" \
+            -p "@executable_path/../Frameworks"
+          codesign --force --deep --sign - "$APP"
+
+          # macdeployqt normally deploys platform plugins; make sure the
+          # headless offscreen plugin is present for the smoke test/CI use.
+          if [ -f "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib" ]; then
+            export QT_QPA_PLATFORM=offscreen
+          else
+            export QT_QPA_PLATFORM=cocoa
+          fi
+          "$APP/Contents/MacOS/fitsviewer" --version
+
+          ditto -c -k --sequesterRsrc --keepParent "$APP" fitsviewer-macos.zip
+          ls -lh fitsviewer-macos.zip
+
+      - name: Upload macOS app
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitsviewer-macos
+          path: fitsviewer-macos.zip
+          if-no-files-found: error
+          retention-days: 14
